@@ -304,7 +304,7 @@ def _compact_sprint_card(item: dict[str, Any]) -> str:
             f'<h3><a href="/sprints/{quote(ref)}">{escape(ref)}</a></h3>{_chip(project)}',
             f'<span class="push">{_waiting_chip(item)}{attention}</span></header>',
             f'<p class="goal clamp">{escape(str(item.get("goal") or ""))}</p>',
-            _current_card_box(item),
+            _current_card_boxes(item),
             _waiting_line(item),
             f'<div class="heads-line">{heads}</div>' if heads else "",
             _dod_scale(item["dod"], compact=True) if "dod" in item else "",
@@ -336,6 +336,17 @@ def _pipeline(summary: dict[str, Any], *, details: bool = False) -> str:
         f'<span title="{escape(title)}">{chip}</span>'
         + (f'<p class="muted">{escape(title)}</p>' if details and title else "")
     )
+
+
+def _current_cards(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """The work item of each current card when the sprint has more than one, else the item itself."""
+    cards = [card for card in item.get("current_cards") or [] if isinstance(card, dict)]
+    return cards if len(cards) > 1 else [item]
+
+
+def _current_card_boxes(item: dict[str, Any]) -> str:
+    """One box per current card of a sprint."""
+    return "".join(_current_card_box(card) for card in _current_cards(item))
 
 
 def _current_card_box(item: dict[str, Any]) -> str:
@@ -624,8 +635,13 @@ def _entity_link(entity: dict[str, Any]) -> str:
     return _link(ref)
 
 
-def _current_card_cell(item: dict[str, Any], current: dict[str, Any]) -> str:
-    """The listing's `current card` column: which card, and where it has been standing since when."""
+def _current_card_cell(item: dict[str, Any]) -> str:
+    """The listing's `current card` column: each current card, and where it has been standing since when."""
+    return "".join(_one_current_card_cell(card) for card in _current_cards(item))
+
+
+def _one_current_card_cell(item: dict[str, Any]) -> str:
+    current = _mapping(item.get("current_task"))
     standing = _card_standing(item)
     if not current.get("ref"):
         return f'<div class="reason">{standing}</div>' if standing else "—"

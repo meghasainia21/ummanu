@@ -218,6 +218,38 @@ class SprintHeadsTests(unittest.TestCase):
         self.assertEqual(page_parts._sprint_heads({}), "")
 
 
+class CurrentCardsTests(unittest.TestCase):
+    @staticmethod
+    def lane(ref: str, state: str) -> dict:
+        return {
+            "current_task": {"ref": ref, "live": True},
+            "current_card_state": {"card": ref, "state": state, "transition": "absent"},
+            "checks": {"card": ref, "gate": {"state": "green"}, "state": "green"},
+        }
+
+    def item(self, *lanes: dict) -> dict:
+        return {"ref": "sprint:7", "status": "open", "goal": "two lanes", **lanes[0], "current_cards": list(lanes)}
+
+    def test_each_current_card_gets_its_own_box_with_its_state_on_the_dashboard_and_listing(self) -> None:
+        item = self.item(self.lane("ummanu-1", "in_progress"), self.lane("ummanu-2", "ready"))
+
+        dashboard = page_parts._compact_sprint_card(item)
+        listing = page_overview.sprints_page({"sprints": {"items": [item]}})
+
+        self.assertEqual(dashboard.count('class="card-box"'), 2)
+        for page in (dashboard, listing):
+            self.assertIn('href="/tasks/ummanu-1"', page)
+            self.assertIn('href="/tasks/ummanu-2"', page)
+        self.assertLess(dashboard.index("ummanu-1"), dashboard.index("ummanu-2"))
+
+    def test_one_current_card_draws_as_a_sprint_without_the_list(self) -> None:
+        lane = self.lane("ummanu-1", "ready")
+        single = self.item(lane)
+        bare = {key: value for key, value in single.items() if key != "current_cards"}
+
+        self.assertEqual(page_parts._compact_sprint_card(single), page_parts._compact_sprint_card(bare))
+
+
 class BudgetLineTests(unittest.TestCase):
     def test_the_budget_is_a_thin_line_with_its_signal_mark_and_its_words(self) -> None:
         drawn = page_parts._budget_line(

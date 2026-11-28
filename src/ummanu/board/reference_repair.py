@@ -15,6 +15,7 @@ from ummanu.board.legacy_codec import (
     positive_int as _positive_int,
     text as _text,
 )
+from ummanu.board.sprint_read import stored_current_tasks
 from ummanu.board.sql_rows import now, rfc3339
 from ummanu.board.task_protocol.rows import _task_is_active, _task_metadata, admit_role, all_project_cards
 from ummanu.board.task_routing import ACTIVE_STATES
@@ -86,7 +87,7 @@ def _companion_conflicts(writer: TaskWriter, rows: list[dict[str, Any]], refs: s
             if task_id is None:
                 continue
             meta = _task_metadata(writer.client.call("getTaskMetadata", task_id=task_id))
-            if meta.get("sprint_current_task") in refs:
+            if set(stored_current_tasks(meta)) & refs:
                 conflicts.append(f"sprint current_task on backend ID {task_id}")
     return sorted(set(conflicts))
 

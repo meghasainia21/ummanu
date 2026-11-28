@@ -90,6 +90,7 @@ from ummanu.board.po_queue_checkpoint import (
     PoQueueCheckpointError,
     read_checkpoint_queue,
 )
+from ummanu.board.sprint_read import CURRENT_TASKS_FIELD
 from ummanu.board.sql_audit import SqlTaskAudit
 from ummanu.board.task_routing import TaskMetadata
 from ummanu.config import DataDirError, instance_data_dir, validate_instance
@@ -795,6 +796,7 @@ SPRINT_PARITY_FIELDS = (
     "status",
     "budget",
     "current_task",
+    "current_tasks",
     "resume",
     "audit",
     "observer",
@@ -953,6 +955,11 @@ def _restore_sprint_metadata(sprint: dict[str, Any]) -> dict[str, str]:
             else {}
         ),
         "sprint_current_task": str(sprint["current_task"]),
+        **(
+            {CURRENT_TASKS_FIELD: json.dumps(list(sprint["current_tasks"]), separators=(",", ":"))}
+            if "current_tasks" in sprint
+            else {}
+        ),
         "sprint_resume": (json.dumps(resume, sort_keys=True, separators=(",", ":")) if resume else ""),
         "sprint_source_audit": json.dumps(sprint["audit"], sort_keys=True, separators=(",", ":")),
         **({"sprint_observer": encode_observer(sprint["observer"])} if "observer" in sprint else {}),
@@ -1252,6 +1259,8 @@ def _normalized_sprints(data_dir: Path) -> list[dict[str, Any]]:
             sprint.get("current_task"), str
         ):
             raise RestoreError("normalized sprint export has invalid entity text")
+        if "current_tasks" in sprint and not _exported_current_tasks(sprint):
+            raise RestoreError("normalized sprint export has invalid current_tasks")
         if not isinstance(sprint.get("repositories"), list) or any(
             not isinstance(repo, str) for repo in sprint["repositories"]
         ):
@@ -1327,13 +1336,26 @@ def _check_sql_sprint_current_tasks(cards: list[dict[str, Any]], sprints: list[d
         (str(card["reference"]), str(card.get("metadata", {}).get("sprint_ref") or "")) for card in cards
     }
     for sprint in sprints:
-        current = str(sprint.get("current_task") or "")
         reference = str(sprint["reference"])
-        if current and (current, reference) not in linked:
-            raise RestoreError(
-                f"normalized sprint export current_task {current!r} is not an included Card "
-                f"already linked to {reference}"
-            )
+        current = str(sprint.get("current_task") or "")
+        for task in sprint.get("current_tasks") or ([current] if current else []):
+            if (task, reference) not in linked:
+                raise RestoreError(
+                    f"normalized sprint export current_task {task!r} is not an included Card "
+                    f"already linked to {reference}"
+                )
+
+
+def _exported_current_tasks(sprint: dict[str, Any]) -> bool:
+    """An exported set is two or more distinct refs, the first of them its `current_task`."""
+    listed = sprint["current_tasks"]
+    return (
+        isinstance(listed, list)
+        and len(listed) > 1
+        and all(isinstance(task, str) and task for task in listed)
+        and len(set(listed)) == len(listed)
+        and listed[0] == sprint["current_task"]
+    )
 
 
 def _restore_request_prefix(data_dir: Path, audit: SqlTaskAudit, live_refs: set[str]) -> str:

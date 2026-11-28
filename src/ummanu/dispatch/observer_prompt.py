@@ -27,6 +27,7 @@ def render_observer_prompt(
     ref = str(sprint.get("ref") or "")
     repositories = [str(repo) for repo in (sprint.get("repositories") or [])]
     current = str(sprint.get("current_task") or "")
+    currents = [str(ref) for ref in sprint.get("current_tasks") or []]
     budget = sprint.get("budget") if isinstance(sprint.get("budget"), dict) else {}
     marker = (
         (delivery.delivery_id, delivery.through_event)
@@ -86,9 +87,11 @@ def render_observer_prompt(
         "",
         *_production_lines(sprint),
         "",
-        "## Current card",
-        "",
-        current or "(none)",
+        *(
+            ["## Current cards", "", *(f"- {ref}" for ref in currents)]
+            if len(currents) > 1
+            else ["## Current card", "", current or "(none)"]
+        ),
         "",
         "## Budget",
         "",

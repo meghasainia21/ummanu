@@ -1392,7 +1392,8 @@ Both are reads over the same protocol operations and print one JSON document; th
 
 1. **`status` and `current_task`.** `sprint status` prints the sprint's `status` as its first key.
    A closed sprint has no current card: `current_task.ref` is null (as it is in `sprint show`). A
-   stopped sprint keeps the card it stopped on with `live: false`.
+   stopped sprint keeps the card it stopped on with `live: false`. A sprint with two current cards
+   lists each in `current_cards`, with its own `current_card_state` and `checks`.
 2. **`waiting.state`** (`working`, `waiting`, `blocked`, `ended`, `unknown`) with `waiting.reason` and
    `waiting.source`. `unknown` means the card is in an active column and whether a head is behind it
    could not be established; the reason still names the column.

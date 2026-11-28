@@ -269,6 +269,26 @@ class SprintIssue(Base):
     ordinal = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
 
 
+class SprintCurrentTask(Base):
+    """One current card of a sprint (0039); `sprints.current_task_ref` names the lowest ordinal."""
+
+    __tablename__ = "sprint_current_tasks"
+
+    sprint_ref = sa.Column(sa.Text, sa.ForeignKey("sprints.ref", ondelete="CASCADE"), primary_key=True)
+    task_ref = sa.Column(sa.Text, primary_key=True)
+    ordinal = sa.Column(sa.Integer, nullable=False)
+
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["task_ref", "sprint_ref"],
+            ["tasks.task_ref", "tasks.sprint_ref"],
+            name="sprint_current_task_set_is_in_this_sprint",
+            deferrable=True,
+            initially="DEFERRED",
+        ),
+    )
+
+
 class SprintResume(Base):
     """Append-only; `sprints.resume_id` names the live one."""
 
@@ -1094,6 +1114,7 @@ __all__ = [
     "Sprint",
     "SprintBudgetEvent",
     "SprintComment",
+    "SprintCurrentTask",
     "SprintDecision",
     "SprintE2eCharge",
     "SprintIssue",

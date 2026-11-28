@@ -103,6 +103,31 @@ class ObserverPoAdmissionBackendTests(SprintFixture):
                 event = self.writer.audit.committed_event(request)
                 self.assertEqual((event["payload"]["delivery_id"], event["payload"]["through_event"]), (delivery, through))
 
+    def test_a_po_wait_beside_two_code_lanes_names_any_current_decision_card(self):
+        code = [self.tasks.create(role="observer", actor="observer", project="ummanu", task_type="code",
+                                  title=f"lane {index}", sprint=self.ref, request_id=f"lane-{index}")["task"]["ref"]
+                for index in (1, 2)]
+        decision, outside = (self.tasks.create(role="observer", actor="observer", project="ummanu",
+                                               task_type="decision", title=title, sprint=self.ref,
+                                               request_id="create-" + title)["task"]["ref"]
+                             for title in ("in-set", "outside"))
+        for change, card in (("set", code[0]), ("add", code[1]), ("add", decision)):
+            self.writer.set_current_task(role="observer", actor="observer", reference=self.ref, task_reference=card,
+                                         change=change, request_id=f"current-{card}")
+        lanes = f"{code[0]}, {code[1]} and the PO question {decision}"
+
+        named = self.writer.resume(role="observer", actor="observer", reference=self.ref, request_id="named",
+            entry=self.entry(lanes, po_request={"card": decision, "action": "choose route"}))
+        held = self.writer.resume(role="observer", actor="observer", reference=self.ref, request_id="held",
+            entry=self.entry(f"{code[0]}, {code[1]}", po_request={"card": decision, "action": "choose route"}))
+
+        self.assertEqual(named["sprint"]["resume"]["po_request"]["card"], decision)
+        self.assertEqual(held["sprint"]["resume"]["current_task"], f"{code[0]}, {code[1]}")
+        for card, request in ((outside, "outside-set"), (code[0], "code-in-set")):
+            self.assert_refused(lambda card=card, request=request: self.writer.resume(role="observer", actor="observer",
+                reference=self.ref, request_id=request,
+                entry=self.entry(lanes, po_request={"card": card, "action": "choose route"})), request)
+
     def test_bare_wait_and_bad_card_types_states_and_sprints_are_atomic_refusals(self):
         self.assert_refused(lambda: self.writer.resume(role="observer", actor="observer", reference=self.ref,
             entry=self.entry(), delivery_id="delivery-1", through_event="event-1", request_id="bare"), "bare")

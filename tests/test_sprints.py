@@ -26,7 +26,9 @@ from ummanu.board.sql_audit import SqlTaskAudit
 from ummanu.board.steward_reports import StewardReportBoard
 from ummanu.cli import main
 from ummanu.config import load_config
+from ummanu.data import normalize_sprint_entity
 from ummanu.dispatch.cleanup import CleanupJournal
+from ummanu.dispatch.observer_prompt import render_observer_prompt
 from ummanu.knowledge_write import list_knowledge_documents
 from ummanu.product_issues import ProductIssueStore
 from ummanu.sprint_close import parse_close_decisions
@@ -2241,6 +2243,126 @@ class SprintStatusCommandFixture(SprintFixture):
             )
         self.assertEqual(code, 0, errors.getvalue())
         return json.loads(output.getvalue())
+
+
+class SprintCurrentSetTests(SprintStatusCommandFixture):
+    """A sprint's current card is a set: written one ref at a time, read whole by every reader."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.ref = self._create(goal="two lanes")["sprint"]["ref"]
+        self.first, self.second, self.third = (self._card(title) for title in ("lane one", "lane two", "next"))
+
+    def _card(self, title: str) -> str:
+        return TaskWriter(self.client, data_dir=self.tmp.name).create(  # type: ignore[arg-type]
+            role="observer", actor="observer", project="ummanu", task_type="code", title=title,
+            target="ready", sprint=self.ref, request_id="card-" + title,
+        )["task"]["ref"]
+
+    def _cli(self, *argv: str) -> tuple[int, dict, str]:
+        output, errors = io.StringIO(), io.StringIO()
+        with self.board_injected(), contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            code = main([*argv, "--instance", str(self.instance), "--data-dir", self.tmp.name])
+        return code, json.loads(output.getvalue() or "{}"), errors.getvalue()
+
+    def _point(self, flag: str, card: str, attempt: int = 1) -> tuple[int, dict, str]:
+        return self._cli(
+            "sprint", "current-task", "--ref", self.ref, "--role", "observer", "--actor", "observer",
+            flag, card, "--request-id", f"point-{flag}-{card}-{attempt}",
+        )
+
+    def _show(self) -> dict:
+        code, shown, errors = self._cli("sprint", "show", "--ref", self.ref)
+        self.assertEqual(code, 0, errors)
+        return shown
+
+    def _lanes(self) -> None:
+        for flag, card in (("--task", self.first), ("--add", self.second)):
+            code, _answer, errors = self._point(flag, card)
+            self.assertEqual(code, 0, errors)
+
+    def test_two_current_cards_read_in_show_and_status_each_with_its_state_and_checks(self) -> None:
+        self._lanes()
+
+        shown = self._show()
+        status = self._status_json(self.ref)
+
+        self.assertEqual((shown["current_task"], shown["current_tasks"]), (self.first, [self.first, self.second]))
+        self.assertEqual(status["sprint"]["value"]["current_tasks"], [self.first, self.second])
+        self.assertEqual(status["work"]["current_task"]["ref"], self.first)
+        lanes = status["work"]["current_cards"]
+        self.assertEqual([lane["current_task"]["ref"] for lane in lanes], [self.first, self.second])
+        self.assertEqual([lane["current_task"]["live"] for lane in lanes], [True, True])
+        self.assertEqual([lane["current_card_state"]["card"] for lane in lanes], [self.first, self.second])
+        self.assertEqual([lane["current_card_state"]["state"] for lane in lanes], ["ready", "ready"])
+        self.assertEqual([lane["checks"]["card"] for lane in lanes], [self.first, self.second])
+        self.assertEqual(
+            [event["payload"] for event in self.writer.audit.events(self.ref, kind="current_task_set")],
+            [{"task": self.first}, {"task": self.second, "change": "add"}],
+        )
+
+    def test_a_clear_drops_one_ref_and_refuses_a_ref_outside_the_set(self) -> None:
+        self._lanes()
+
+        cleared = self._point("--clear", self.first)
+        again = self._point("--clear", self.first, attempt=2)
+        twice = self._point("--add", self.second, attempt=2)
+
+        self.assertEqual(cleared[0], 0, cleared[2])
+        self.assertEqual(cleared[1]["sprint"]["current_tasks"], [self.second])
+        self.assertEqual(cleared[1]["sprint"]["current_task"], self.second)
+        self.assertEqual((again[0], json.loads(again[2])["error"]["code"]), (2, "validation"))
+        self.assertEqual((twice[0], json.loads(twice[2])["error"]["code"]), (2, "validation"))
+        self.assertEqual(self._show()["current_tasks"], [self.second])
+        self.assertEqual(
+            [event["payload"] for event in self.writer.audit.events(self.ref, kind="current_task_set")][-1],
+            {"task": self.first, "change": "clear"},
+        )
+
+    def test_a_merged_card_drops_out_while_the_other_stays_current_and_live(self) -> None:
+        self._lanes()
+        tasks = TaskWriter(self.client, data_dir=self.tmp.name)  # type: ignore[arg-type]
+        tasks.claim(role="dispatcher", actor="dispatcher", reference=self.first, worker="worker", request_id="claim")
+        for target in ("validate", "done"):
+            tasks.move(role="dispatcher", actor="dispatcher", reference=self.first, target=target, reason="",
+                       request_id="move-" + target)
+
+        shown = self._show()
+        lanes = self._status_json(self.ref)["work"]["current_cards"]
+
+        self.assertEqual((shown["current_task"], shown["current_tasks"]), (self.second, [self.second]))
+        self.assertEqual([lane["current_task"]["ref"] for lane in lanes], [self.second])
+        self.assertTrue(lanes[0]["current_task"]["live"])
+        self.assertEqual(lanes[0]["current_card_state"]["state"], "ready")
+        # The stored set keeps the merged card until a write clears it; only readers leave it out.
+        self.assertEqual(self.sprint(self.ref)["current_tasks"], [self.first, self.second])
+
+    def test_task_makes_the_set_exactly_that_card_and_one_card_reads_as_before(self) -> None:
+        self._lanes()
+
+        code, answer, errors = self._point("--task", self.third)
+
+        self.assertEqual(code, 0, errors)
+        self.assertEqual((answer["sprint"]["current_task"], answer["sprint"]["current_tasks"]), (self.third, [self.third]))
+        self.assertEqual(self.sprint(self.ref)["current_tasks"], [self.third])
+        record = normalize_sprint_entity(self.sprint_reader().export()[0])
+        self.assertEqual(record["current_task"], self.third)
+        self.assertNotIn("current_tasks", record)
+        self.assertEqual(
+            [event["payload"] for event in self.writer.audit.events(self.ref, kind="current_task_set")][-1],
+            {"task": self.third},
+        )
+
+    def test_a_relaunched_observer_reads_both_refs_in_its_prompt_and_its_status(self) -> None:
+        self._lanes()
+
+        # What the dispatcher reads and renders when it launches the observer again.
+        launched = SprintReader(self.client, data_dir=self.tmp.name).show(self.ref, include_resume_freshness=False)  # type: ignore[arg-type]
+        prompt = render_observer_prompt(launched)
+        status = self._status_json(self.ref)
+
+        self.assertIn(f"## Current cards\n\n- {self.first}\n- {self.second}\n", prompt)
+        self.assertEqual([lane["current_task"]["ref"] for lane in status["work"]["current_cards"]], [self.first, self.second])
 
 
 class SprintStatusHeadlessCommandTests(SprintStatusCommandFixture):

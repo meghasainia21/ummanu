@@ -48,17 +48,22 @@ from ummanu.board.sprint_read import (
     BUDGET_EVENT_TYPES,
     BUDGET_RECORDED_EVENT_TYPES,
     BUDGET_UNCHARGED_FIELD,
+    CURRENT_TASKS_FIELD,
     RESUME_FIELDS,
     SprintBudget,
     SprintReadMetadata,
     SprintResume,
     budget_thresholds as _read_budget_thresholds,
     sprint_string_list,
+    stored_current_tasks,
+    with_live_current_tasks,
 )
 from ummanu.board.sprint_write import (
     SprintCreateIntent,
     SprintMutationReceipt,
     SprintWriteSnapshot,
+    changed_current_tasks,
+    current_task_values,
 )
 from ummanu.board.task_protocol.rows import (
     _charge_time,
@@ -119,6 +124,7 @@ SPRINT_METADATA = {
     "sprint_budget",
     "sprint_budget_uncharged",
     "sprint_current_task",
+    CURRENT_TASKS_FIELD,
     "sprint_resume",
     "sprint_source_audit",
     "sprint_observer",
@@ -141,14 +147,6 @@ SPRINT_TERMINAL_STATUSES = {SprintState.CLOSED.value, SprintState.STOPPED.value}
 #: A DoD write: the stored items (None when free text) and who writes it when, to the new items.
 _DodChange = Callable[[list[dict[str, Any]] | None, dict[str, str]], list[dict[str, Any]]]
 _DodFacts = Callable[[list[dict[str, Any]] | None], dict[str, Any]]
-
-
-def public_current_task(status: str, stored: str | None) -> str | None:
-    """The current card a read output shows for a sprint: none for a closed one, else
-    the stored one. A closed sprint has no current card, whatever its row still holds
-    (PO decision of 2026-09-26, issue:002bce88).
-    """
-    return None if status == SprintState.CLOSED.value else (stored or None)
 
 
 def budget_thresholds(config: dict[str, Any] | None = None) -> dict[str, int]:
@@ -499,6 +497,7 @@ class SprintReader:
             cards = (reader.list(sprint=reference, include_archived=True) if include_delivery and sprint["dod"]["structured"]
                      else select_cards(reader, sprint=reference))
             sprint["cards"] = [card for card in cards if not card.get("closed")]
+            with_live_current_tasks(sprint, sprint["cards"])
             if include_delivery:
                 audit = audit if audit is not None else _AuditOnce(audit=self.audit)
                 self.project_dod([sprint], {reference: cards}, audit=audit)
@@ -550,6 +549,7 @@ class SprintReader:
             "status": read.state.value,
             "budget": budget,
             "current_task": meta.get("sprint_current_task") or None,
+            "current_tasks": stored_current_tasks(meta),
             "audit": {
                 "created_at": _rfc3339(raw.get("date_creation")),
                 "updated_at": _rfc3339(raw.get("date_modification")),
@@ -660,6 +660,7 @@ class SprintReader:
     ) -> dict[str, Any]:
         """One sprint's status view over a sprint that has already been read."""
         cards = sprint.get("cards") or []
+        with_live_current_tasks(sprint, cards)
         states: dict[str, list[str]] = {}
         for card in cards:
             if isinstance(card, dict):
@@ -670,6 +671,7 @@ class SprintReader:
             "status": sprint["status"],
             **{field: sprint[field] for field in ("product", "issues", "reservations") if field in sprint},
             "current_task": sprint["current_task"],
+            "current_tasks": sprint["current_tasks"],
             "cards": {key: sorted(value) for key, value in sorted(states.items())},
             "budget": sprint["budget"],
             "dod": sprint["dod"],
@@ -1616,7 +1618,7 @@ class SprintWriter(SprintLifecycleMixin):
         )
 
     def set_current_task(
-        self, *, role: str, actor: str, reference: str, task_reference: str, request_id: str | None = None
+        self, *, role: str, actor: str, reference: str, task_reference: str, change: str = "set", request_id: str | None = None
     ) -> dict[str, Any]:
         self._role(role, {"po", "dispatcher", "observer", "steward"}, actor=actor)
         task_reference = task_reference.strip()
@@ -1636,26 +1638,23 @@ class SprintWriter(SprintLifecycleMixin):
             actor=actor,
             reference=reference,
             task_reference=task_reference,
+            change=change,
             request_id=request_id,
         )
 
     @_sql_atomic
     def _set_current_task_atomic(
-        self, *, role: str, actor: str, reference: str, task_reference: str, request_id: str
+        self, *, role: str, actor: str, reference: str, task_reference: str, change: str, request_id: str
     ) -> dict[str, Any]:
         def mutation(sprint: SprintWriteSnapshot) -> None:
-            task = TaskReader(self.client).show(task_reference)
-            if task.get("sprint") != reference:
+            if change != "clear" and TaskReader(self.client).show(task_reference).get("sprint") != reference:
                 raise TaskError("validation", "current task is not linked to this sprint", 2)
-            self.client.call(
-                "saveTaskMetadata",
-                task_id=_sprint_number(sprint),
-                values={"sprint_current_task": task_reference},
-            )
+            stored = self.reader.show(reference, include_cards=False, include_resume_freshness=False)
+            current = changed_current_tasks(stored["current_tasks"], task_reference, change, reference)
+            self.client.call("saveTaskMetadata", task_id=_sprint_number(sprint), values=current_task_values(current))
 
-        return self._write(
-            "current_task_set", role, actor, reference, request_id, {"task": task_reference}, mutation
-        )
+        payload = {"task": task_reference} if change == "set" else {"task": task_reference, "change": change}
+        return self._write("current_task_set", role, actor, reference, request_id, payload, mutation)
 
     @_sql_atomic
     def set_po_session(
@@ -2626,12 +2625,12 @@ class SprintWriter(SprintLifecycleMixin):
         return self._write("resume_recorded", role, actor, reference, request_id, payload, mutation)
 
     def _validate_po_step(self, reference: str, resume: SprintResume) -> None:
-        from ummanu.board.po_channel import CREATE_CARD_HINT, requests_po
+        from ummanu.board.po_channel import CREATE_CARD_HINT, names_po_card, requests_po
 
         request = resume.po_request
         if request is None and not (requests_po(resume.next_safe_step) or requests_po(resume.selected_step)):
             return
-        if request is None or request.card != resume.current_task:
+        if request is None or not names_po_card(request.card, resume.current_task, self.reader.show(reference, include_cards=False)):
             raise TaskError("po_card_required", CREATE_CARD_HINT, 3)
         # Hold the actual card against completion/archive/type/sprint races until this
         # transaction commits the resume and its exact delivery acknowledgement.

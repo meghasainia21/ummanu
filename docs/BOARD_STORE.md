@@ -30,7 +30,7 @@ outside it (§3.11).
 | Module | Role |
 |---|---|
 | `board/schema.py` | SQLAlchemy models; the source of truth for §3 |
-| `board/migrations/` | Alembic environment and revisions `0001`–`0037` (§7.4) |
+| `board/migrations/` | Alembic environment and revisions `0001`–`0039` (§7.4) |
 | `board/migrate.py` | migration runner: advisory lock, owner connection, role passwords (§7.4) |
 | `board/release_migrations.py` | the release's target bundle, its eligibility and bounded apply (§7.4) |
 | `board/schema_gate.py` | the schema gate every operational connection and doctor read (§7.4) |
@@ -188,7 +188,7 @@ CREATE TABLE sprints (
     local_run_exceptions jsonb NOT NULL DEFAULT '[]', -- exact command authority at create (0026, J8)
     e2e_budget         integer NOT NULL DEFAULT 3,    -- e2e runs it may dispatch (0023)
     e2e_used           integer NOT NULL DEFAULT 0,    -- e2e runs it dispatched (0023)
-    current_task_ref   text,                          -- scoped cursor, below
+    current_task_ref   text,                          -- first ref of sprint_current_tasks, scoped cursor below
     resume_id          bigint,                        -- scoped cursor, below
     close_reason       text,
     closeout_document  text,                          -- state/knowledge path, not the prose
@@ -220,6 +220,16 @@ CREATE TABLE sprint_issues (
     issue_id   text NOT NULL REFERENCES issues(issue_id),
     ordinal    integer NOT NULL DEFAULT 0,
     PRIMARY KEY (sprint_ref, issue_id)
+);
+
+CREATE TABLE sprint_current_tasks (                   -- the current set (0039), in `ordinal` order
+    sprint_ref text    NOT NULL REFERENCES sprints(ref) ON DELETE CASCADE,
+    task_ref   text    NOT NULL,
+    ordinal    integer NOT NULL,
+    PRIMARY KEY (sprint_ref, task_ref),
+    CONSTRAINT sprint_current_task_set_is_in_this_sprint
+        FOREIGN KEY (task_ref, sprint_ref) REFERENCES tasks (task_ref, sprint_ref)
+        DEFERRABLE INITIALLY DEFERRED
 );
 
 CREATE TABLE sprint_resumes (                         -- append-only; sprints.resume_id names the live one
@@ -265,8 +275,8 @@ ALTER TABLE sprints
   task or no resume is legal.
 - `DEFERRABLE INITIALLY DEFERRED`: normalized restore inserts Cards naming a Sprint before the
   Sprint row, and the Sprint then names one of them; validation happens at commit.
-- Moving a card to another sprint fails while its old sprint still names it as current task; clear
-  the cursor first.
+- Moving a card to another sprint fails while its old sprint still names it as current task, in the
+  column or in `sprint_current_tasks`; clear the cursor first.
 
 ### 3.4 Budget
 
@@ -825,6 +835,7 @@ Revisions (`src/ummanu/board/migrations/versions/`):
 | `0036_card_ci_review` | additive: widens `tasks.state` to include `ci` and `review` under `task_state_in_vocabulary`; keeps Validate and all existing rows and round metadata; downgrade refuses while either new state exists |
 | `0037_stage_budget_candidates` | additive: rebuilds the budget candidate index with CI/Review restart sources; changes no card rows or lifecycle vocabulary |
 | `0038_card_post_merge_ci` | additive: widens `task_state_in_vocabulary` with `post_merge_ci`; changes no existing row, claim, round or event; downgrade refuses while a card is in that state |
+| `0039_sprint_current_task_set` | additive: table `sprint_current_tasks`, one row per current card scoped by `sprint_current_task_set_is_in_this_sprint`; every stored `current_task_ref` becomes its sprint's one row and the column stays; downgrade refuses while a sprint holds more than one |
 
 `0007` upgrades an occupied `0006` store in place: it assigns keys in stable reference order,
 advances the sequence past the backfill, runs `SET CONSTRAINTS ALL IMMEDIATE`, then makes the column
@@ -836,7 +847,7 @@ non-null, unique and range-checked. Refs, numbers, relations, comments and audit
 admit.
 
 Catalogue at head, counted from a real `postgres:16` by `tests/test_board_store_schema.py`
-(including `alembic_version`): 31 tables, 62 `CHECK`, 45 foreign keys, 31 primary keys, 19 `UNIQUE`,
+(including `alembic_version`): 32 tables, 62 `CHECK`, 47 foreign keys, 32 primary keys, 19 `UNIQUE`,
 5 partial unique indexes.
 
 ---

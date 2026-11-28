@@ -118,6 +118,38 @@ class ManualChargeRestoreTests(SprintFixture):
         self.assertEqual(restored.audit.events(reference, kind="e2e_charged"), events)
 
 
+class CurrentTaskSetRestoreTests(SprintFixture):
+    def test_two_current_cards_survive_export_restore_and_replay(self) -> None:
+        reference = self._create(goal="Restore both lanes", reference="sprint:lanes")["sprint"]["ref"]
+        self.arrange_card_sprint("ummanu-12", reference)
+        second = TaskWriter(self.client, data_dir=self.tmp.name).create(  # type: ignore[arg-type]
+            role="observer", actor="observer", project="ummanu", task_type="code", title="second lane",
+            target="ready", sprint=reference, request_id="second-lane",
+        )["task"]["ref"]
+        for change, card in (("set", "ummanu-12"), ("add", second)):
+            self.writer.set_current_task(role="po", actor="po", reference=reference, task_reference=card,
+                                         change=change, request_id=f"current-{change}")
+        source = Path(self.tmp.name)
+        init_layout(source)
+        export_board(source, instance_dir=self.instance, reader=TaskReader(self.client), sprint_client=self.client)
+        exported = json.loads((source / "board" / "sprints.json").read_text(encoding="utf-8"))["sprints"][0]
+        target = source / "recovered"
+        init_layout(target)
+        shutil.copytree(source / "board", target / "board", dirs_exist_ok=True)
+        client = self.make_target_client()
+
+        import_normalized_board(target, client=client, instance=self.instance)
+        restored = SprintReader(client, data_dir=target).show(reference, include_cards=False)  # type: ignore[arg-type]
+        import_normalized_board(target, client=client, instance=self.instance)
+        replayed = SprintReader(client, data_dir=target).show(reference, include_cards=False)  # type: ignore[arg-type]
+
+        self.assertEqual((exported["current_task"], exported["current_tasks"]), ("ummanu-12", ["ummanu-12", second]))
+        self.assertEqual((restored["current_task"], restored["current_tasks"]), ("ummanu-12", ["ummanu-12", second]))
+        self.assertEqual(replayed["current_tasks"], ["ummanu-12", second])
+        self.assertEqual(normalize_sprint_entity(restored)["current_tasks"], exported["current_tasks"])
+        self.assertEqual(restore_state(target)["sprint_parity"], "complete")
+
+
 class SprintRestoreTests(SprintBackendFixture, unittest.TestCase):
     """Reusable export/restore contract with one backend factory boundary."""
 

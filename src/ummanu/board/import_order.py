@@ -73,6 +73,7 @@ IMPORT_PHASES: tuple[ImportPhase, ...] = (
             "sprint_issues",
             "sprint_projects",
             "sprint_resumes",
+            "sprint_current_tasks",
             "sprint_budget_events",
             "sprint_e2e_charges",
         ),

@@ -547,6 +547,7 @@ class SchemaModelTests(unittest.TestCase):
                 "requests",
                 "sprint_budget_events",
                 "sprint_comments",
+                "sprint_current_tasks",
                 "sprint_decisions",
                 "sprint_e2e_charges",
                 "sprint_issues",
@@ -778,6 +779,7 @@ class MigrationScriptTests(unittest.TestCase):
         self.assertEqual(
             revisions,
             [
+                "0039_sprint_current_task_set",
                 "0038_card_post_merge_ci",
                 "0037_stage_budget_candidates",
                 "0036_card_ci_review",

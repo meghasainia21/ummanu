@@ -27,6 +27,7 @@ from pathlib import Path
 from ummanu.board.backend import SPRINT, board_client
 from ummanu.board.roles import Role
 from ummanu.board.sprint_dod import WEIGHTS
+from ummanu.board.sprint_read import public_current_task, public_current_tasks
 from ummanu.cli_output import print_error, print_json, usage_handler
 from ummanu.config import ConfigError, load_config
 from ummanu.kernel.errors import TaskError
@@ -38,7 +39,6 @@ from ummanu.sprints import (
     BUDGET_RECORDED_EVENT_TYPES,
     SprintReader,
     SprintWriter,
-    public_current_task,
 )
 from ummanu.task_commands import _add_data_dir_args, _read_body, print_task_error, resolve_data_dir
 from ummanu.tasks import admit_role
@@ -162,7 +162,10 @@ def add_sprint_subcommands(subparsers) -> None:
         if name == "comment":
             command.add_argument("--body-file", required=True)
         elif name == "current-task":
-            command.add_argument("--task", required=True)
+            change = command.add_mutually_exclusive_group(required=True)
+            change.add_argument("--task", help="make this card the sprint's one current card")
+            change.add_argument("--add", help="add this card of the sprint to its current cards")
+            change.add_argument("--clear", help="drop this card from the sprint's current cards")
         elif name == "budget":
             command.add_argument("--type", required=True, choices=BUDGET_RECORDED_EVENT_TYPES)
         elif name == "resume":
@@ -522,8 +525,12 @@ def _status_first(document: object) -> object:
 
 def _public_show(sprint: dict) -> dict:
     """The sprint row as `sprint show` prints it: a closed sprint names no current card."""
-    current = public_current_task(str(sprint.get("status") or ""), sprint.get("current_task"))
-    return {**sprint, "current_task": current}
+    status = str(sprint.get("status") or "")
+    return {
+        **sprint,
+        "current_task": public_current_task(status, sprint.get("current_task")),
+        "current_tasks": public_current_tasks(status, sprint["current_tasks"]),
+    }
 
 
 def run_list(args: argparse.Namespace) -> int:
@@ -716,13 +723,19 @@ def run_comment_delivery(args: argparse.Namespace) -> int:
 
 
 def run_current_task(args: argparse.Namespace) -> int:
+    change, task = next(
+        (name, value)
+        for name, value in (("set", args.task), ("add", args.add), ("clear", args.clear))
+        if value is not None
+    )
     return _write(
         args,
         lambda writer: writer.set_current_task(
             role=args.role,
             actor=args.actor or args.role,
             reference=args.ref,
-            task_reference=args.task,
+            task_reference=task,
+            change=change,
             request_id=args.request_id,
         ),
     )
