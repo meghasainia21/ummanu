@@ -2265,10 +2265,10 @@ class SprintCurrentSetTests(SprintStatusCommandFixture):
             code = main([*argv, "--instance", str(self.instance), "--data-dir", self.tmp.name])
         return code, json.loads(output.getvalue() or "{}"), errors.getvalue()
 
-    def _point(self, flag: str, card: str) -> tuple[int, dict, str]:
+    def _point(self, flag: str, card: str, attempt: int = 1) -> tuple[int, dict, str]:
         return self._cli(
             "sprint", "current-task", "--ref", self.ref, "--role", "observer", "--actor", "observer",
-            flag, card, "--request-id", f"point-{flag}-{card}",
+            flag, card, "--request-id", f"point-{flag}-{card}-{attempt}",
         )
 
     def _show(self) -> dict:
@@ -2305,8 +2305,8 @@ class SprintCurrentSetTests(SprintStatusCommandFixture):
         self._lanes()
 
         cleared = self._point("--clear", self.first)
-        again = self._point("--clear", self.first)
-        twice = self._point("--add", self.second)
+        again = self._point("--clear", self.first, attempt=2)
+        twice = self._point("--add", self.second, attempt=2)
 
         self.assertEqual(cleared[0], 0, cleared[2])
         self.assertEqual(cleared[1]["sprint"]["current_tasks"], [self.second])

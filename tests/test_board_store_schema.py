@@ -594,7 +594,9 @@ class BoardStoreSchemaTests(unittest.TestCase):
         connection.commit()
         self.assertEqual(self.run_migrations(connection), ("0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set"))
         self.assertEqual(privileges(), (True, True, True))
-        self.assertEqual(grants(), before)
+        # Relations a later revision creates carry their own grants; every earlier one is unchanged.
+        existing = {name for name, _acl in before}
+        self.assertEqual([row for row in grants() if row[0] in existing], before)
 
         connection.exec_driver_sql(
             "INSERT INTO po_sessions (session_id, cli, model, cwd, created_at, state) "

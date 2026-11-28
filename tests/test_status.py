@@ -1358,6 +1358,7 @@ class HeadlessWorkStatusTests(unittest.TestCase):
             "dod": sprint_dod.section(None),
             "status": "open",
             "current_task": None,
+            "current_tasks": [],
             "budget": {},
             "resume_freshness": {},
             "cards": [
