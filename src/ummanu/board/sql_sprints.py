@@ -253,7 +253,7 @@ class SqlSprintRecords:
                 "sprint_status": str(status), "sprint_current_task": str(current or ""),
             }
             # The column names the set's first ref; the list only where it says more than that, so
-            # a sprint with one current card reads exactly as it did before the set.
+            # a sprint with one current card carries no `sprint_current_tasks` key.
             if len(current_tasks.get(reference, [])) > 1:
                 values[CURRENT_TASKS_FIELD] = json.dumps(
                     [str(task) for task in current_tasks[reference]], separators=(",", ":")

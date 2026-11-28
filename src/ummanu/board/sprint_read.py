@@ -64,8 +64,7 @@ def stored_current_tasks(meta: Mapping[str, str]) -> list[str]:
 
 def public_current_task(status: str, stored: str | None) -> str | None:
     """The current card a read output shows for a sprint: none for a closed one, else
-    the stored one. A closed sprint has no current card, whatever its row still holds
-    (PO decision of 2026-09-26, issue:002bce88).
+    the stored one. A closed sprint has no current card, whatever its row still holds.
     """
     return None if status == SprintState.CLOSED.value else (stored or None)
 
