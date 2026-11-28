@@ -2311,8 +2311,8 @@ class SprintCurrentSetTests(SprintStatusCommandFixture):
         self.assertEqual(cleared[0], 0, cleared[2])
         self.assertEqual(cleared[1]["sprint"]["current_tasks"], [self.second])
         self.assertEqual(cleared[1]["sprint"]["current_task"], self.second)
-        self.assertEqual((again[0], json.loads(again[2])["code"]), (2, "validation"))
-        self.assertEqual((twice[0], json.loads(twice[2])["code"]), (2, "validation"))
+        self.assertEqual((again[0], json.loads(again[2])["error"]["code"]), (2, "validation"))
+        self.assertEqual((twice[0], json.loads(twice[2])["error"]["code"]), (2, "validation"))
         self.assertEqual(self._show()["current_tasks"], [self.second])
         self.assertEqual(
             [event["payload"] for event in self.writer.audit.events(self.ref, kind="current_task_set")][-1],
