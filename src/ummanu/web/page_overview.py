@@ -493,7 +493,6 @@ def sprints_page(
     for item in items:
         ref = str(item.get("ref") or "")
         goal = str(item.get("goal") or "")
-        current = _mapping(item.get("current_task"))
         observer = _mapping(item.get("observer"))
         launch = observer.get("launch") or {}
         budget = _mapping(item.get("budget"))
@@ -503,7 +502,7 @@ def sprints_page(
                 _sprint_status_chip(item),
                 escape(", ".join(_sprint_projects(item)) or str(item.get("product") or "—")),
                 escape(goal if len(goal) <= 110 else goal[:107].rstrip() + "…"),
-                _current_card_cell(item, current),
+                _current_card_cell(item),
                 (
                     f'<span class="state state-{escape(str(launch.get("state") or ""))}">{escape(str(launch.get("state") or "—"))}</span>'
                     if launch

@@ -19,7 +19,7 @@ from ummanu.web.page_parts import (
     _chip,
     _close_form,
     _comment_form,
-    _current_card_box,
+    _current_card_boxes,
     _dod_scale,
     _entries,
     _external,
@@ -373,7 +373,7 @@ HEADLINE_CHARS = 240
 
 def _sprint_now(work: dict[str, Any], observer: dict[str, Any]) -> str:
     """The card in hand, whether its gate passed, what the dispatcher holds, who works it, the spend."""
-    parts = [_current_card_box(work)]
+    parts = [_current_card_boxes(work)]
     tiles = []
     checks = _mapping(work.get("checks"))
     if checks:

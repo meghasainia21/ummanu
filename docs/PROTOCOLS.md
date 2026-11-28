@@ -2234,7 +2234,7 @@ python3 -P -m ummanu sprint list --status open
 python3 -P -m ummanu sprint show --ref sprint:ID
 python3 -P -m ummanu sprint status --ref sprint:ID
 python3 -P -m ummanu sprint comment --role worker --ref sprint:ID --body-file NOTE.md
-python3 -P -m ummanu sprint current-task --role dispatcher --ref sprint:ID --task PROJECT-N
+python3 -P -m ummanu sprint current-task --role dispatcher --ref sprint:ID --task|--add|--clear PROJECT-N
 python3 -P -m ummanu sprint budget --role dispatcher --ref sprint:ID --type red_ci
 python3 -P -m ummanu sprint resume --role observer --ref sprint:ID --body-file RESUME.json
 python3 -P -m ummanu sprint reopen --role po --ref sprint:ID --observer HEAD_PROFILE
@@ -3032,6 +3032,17 @@ accounting, observer reconciliation or Ready claim.
 expose it as `sprint`, and `task list --sprint` filters by it. `sprint show` derives `cards` from live
 card metadata. New links are refused after a sprint is closed. `current-task` requires that the card
 already carries this sprint reference.
+
+A sprint's current card is a set of refs in the order they were set, one `sprint_current_tasks` row
+each, scoped to a card of the sprint. `current-task --task` makes the set exactly that card, `--add`
+appends one and refuses a ref the set holds, and `--clear` drops one and refuses a ref outside the
+set. Each write is one `current_task_set` event whose payload names the ref as `task`, with `change:
+add|clear` for the last two. Every reader shows `current_tasks`, the whole set, and `current_task`,
+its first ref; `sprints.current_task_ref` stores that first ref for readers that know one card only.
+A reader that holds the sprint's cards (`sprint show`, `sprint status`, the observer launch) leaves a
+Done or archived (cancelled, superseded) card out of both while another current card is open and not
+Done; the stored set keeps it until a write clears it. An export record carries `current_tasks` only
+for a set of two or more.
 
 `task create --sprint sprint:N --dod-item dN` links every fresh card of a structured sprint to
 exactly one stored, non-descoped DoD item. The item is required for all card types in such a sprint;
@@ -5104,10 +5115,16 @@ Issues and Done. `checks` is `not_applicable` from the sprint row for an ended s
 current card, never under an unavailable production state.
 
 A closed sprint has no current card: `current_task.ref` (and `sprint.value.current_task`) is null
-whatever its row stores, and the reason names no card (`ummanu.sprints.public_current_task`, the
+whatever its row stores, and the reason names no card (`ummanu.board.sprint_read.public_current_task`, the
 same rule `ummanu sprint show` prints through). A stopped sprint may be resumed, so it keeps its
 card, and `current_task.live` qualifies it as the record of an ended sprint rather than work in
-progress. The watched sprint document carries the sprint's `status` as its first key, so
+progress. `sprint.value.current_tasks` is the whole stored set under the same rule.
+
+**`current_cards`** lists every current card in set order, each as `{current_task, current_card_state,
+checks}` decided by the same builders with that card as the current one; `current_task`,
+`current_card_state`, `checks` and `waiting` beside it are about the first. It is empty for a closed
+sprint or one with no current card, and `null` when the sprint board could not be read. The watched
+sprint document carries the sprint's `status` as its first key, so
 `ummanu sprint status` names it first. `cards.states` and `degraded_cards.items` are `null`, never `{}`, when their
 source is unreadable.
 
@@ -5795,8 +5812,8 @@ Request context establishes the role before any ambiguity restriction:
 finite grammar: use `[observer:request]` or a typed `po_request` for these wordings.
 
 A future PO wait resume retains the six required prose fields and adds
-`"po_request":{"card":"ummanu-N","action":"the missing decision/action"}`. `current_task` must
-name that same card. The board row is locked and read inside the resume write transaction: the
+`"po_request":{"card":"ummanu-N","action":"the missing decision/action"}`. That card must be a ref
+the resume's `current_task` names (it may name several) or one of the sprint's current cards. The board row is locked and read inside the resume write transaction: the
 card must be a live, nonsuperseded decision/operation in this sprint, Ready or In progress. A bare
 recognized PO wait in `next_safe_step` or `selected_step` is refused even if prose contains a ref.
 A typed request is validated even when prose uses different wording. No comment, resume or successful

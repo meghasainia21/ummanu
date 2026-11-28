@@ -36,6 +36,7 @@ from ummanu.board.backend import PRODUCT_ISSUE, SPRINT, board_client
 from ummanu.board.completion_evidence import is_po_executed
 from ummanu.board.e2e_record import AFTER_MERGE, AM_COVERED, AM_PENDING, e2e_state
 from ummanu.board.owner_handover import OWNER_ESCALATION, attention_record, waiting_owner
+from ummanu.board.sprint_read import public_current_task, public_current_tasks
 from ummanu.board.wait_card import (
     RESULT_READY as WAIT_RESULT_READY,
     TARGET_CARD,
@@ -75,7 +76,6 @@ from ummanu.sprints import (
     SprintReader,
     active_sprint_projects,
     audit_traversal,
-    public_current_task,
     require_active_sprint_projects,
     sprint_guard_index_initialized,
 )
@@ -1303,6 +1303,7 @@ class SprintReadLayer(ProtocolBoundary):
         current = SECTIONS.current_task(sprint)
         return {
             "current_task": current,
+            "current_cards": self._current_cards(sprint, now=now),
             "current_card_state": SECTIONS.current_card_state(sprint, current, now=now),
             "decision": SECTIONS.decision(sprint, SECTIONS.freshness(sprint)),
             "cards": SECTIONS.cards(sprint),
@@ -1314,6 +1315,25 @@ class SprintReadLayer(ProtocolBoundary):
             "attention": self._attention(sprint, waits),
             "head_profiles": SECTIONS.head_profiles(sprint),
         }
+
+    def _current_cards(self, sprint: SourceSet, *, now: float) -> list[dict[str, Any]] | None:
+        """Every current card in set order, each with its own `current_task`, `current_card_state` and
+        `checks` decided as the sprint's would be for it alone; null when the board did not answer."""
+        if not sprint.answered(SOURCE_SPRINTS):
+            return None
+        row, view = sprint.value(SOURCE_SPRINTS)
+        cards = []
+        for card in _currents((row, view)):
+            narrowed = sprint.replacing(SOURCE_SPRINTS, (_naming(row, card), _naming(view, card)))
+            current = SECTIONS.current_task(narrowed)
+            cards.append(
+                {
+                    "current_task": current,
+                    "current_card_state": SECTIONS.current_card_state(narrowed, current, now=now),
+                    "checks": SECTIONS.checks(narrowed),
+                }
+            )
+        return cards
 
     def _waits(self) -> Callable[[], dict[str, Any]]:
         """The bell's board reading for one document: taken (and copied) at most once, however many
@@ -1689,6 +1709,20 @@ def _subject(sprint: _Sprint) -> tuple[str, str, str | None]:
     )
 
 
+def _currents(sprint: _Sprint) -> list[str]:
+    """Every current card of the sprint, in set order, under `public_current_tasks`."""
+    row, view = sprint
+    held = view or row
+    if held is None:
+        return []
+    return public_current_tasks(str(held.get("status") or ""), held["current_tasks"])
+
+
+def _naming(held: dict[str, Any] | None, card: str) -> dict[str, Any] | None:
+    """A sprint row or view narrowed to one of its current cards."""
+    return None if held is None else {**held, "current_task": card}
+
+
 def _current_of(read: SourceSet) -> str | None:
     """The current card of the sprint in front of these sources, when the board answered at all."""
     if not read.answered(SOURCE_SPRINTS):
@@ -1727,7 +1761,7 @@ def _journal_references(
             continue
         reference = str(row.get("ref") or "")
         references.add(reference)
-        references.add(str(row.get("current_task") or ""))
+        references.update(str(card) for card in row["current_tasks"])
         references.update(
             str(card.get("ref") or "")
             for card in linked.get(reference) or []
@@ -2362,6 +2396,7 @@ def _sprint_value(sprint: dict[str, Any] | None) -> dict[str, Any] | None:
         "reservations": sprint.get("reservations"),
         "repositories": sprint.get("repositories") or [],
         "current_task": public_current_task(status, sprint.get("current_task")),
+        "current_tasks": public_current_tasks(status, list(sprint.get("current_tasks") or [])),
         # Always both roles, each with a state; "nobody pinned" is a value, not a missing key.
         "executors": executors if isinstance(executors, dict) else stored_executors({}),
         # Null and empty for a sprint opened before these were recorded.

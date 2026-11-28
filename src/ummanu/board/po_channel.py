@@ -12,6 +12,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+
+def names_po_card(card: str, current_task: str, sprint: Mapping[str, Any]) -> bool:
+    """A PO wait's card is a ref its resume's `current_task` names, alone or among others, or one of
+    the sprint's current cards."""
+    return card in {current_task, *re.split(r"[^A-Za-z0-9_-]+", current_task), *sprint["current_tasks"]}
+
+
 CREATE_CARD_HINT = "Create/link a decision or operation card for this sprint; use current_task and po_request.card for a PO wait."
 # Request context establishes the actor before considering ambiguous noun phrases.
 _EN_VERB = r"(?:decide|choose|assign|approve|act|resolve|confirm)\b"

@@ -519,6 +519,9 @@ def normalize_sprint_entity(sprint: dict[str, Any]) -> dict[str, Any]:
             **({"uncharged": uncharged} if uncharged else {}),
         },
         "current_task": str(sprint.get("current_task") or ""),
+        # The whole set only where it holds more than the one ref above, so a record of a sprint
+        # with one current card stays byte-identical to the record this export always wrote.
+        **({"current_tasks": list(sprint["current_tasks"])} if len(sprint.get("current_tasks") or []) > 1 else {}),
         "resume": (
             {str(key): (dict(value) if key == "po_request" and isinstance(value, dict) else str(value))
              for key, value in sorted(resume.items())}

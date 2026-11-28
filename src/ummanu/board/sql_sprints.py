@@ -22,6 +22,7 @@ from ummanu.board.e2e_budget import (
     SPRINT_E2E_USED,
 )
 from ummanu.board.local_run import LOCAL_RUN_EXCEPTIONS_FIELD
+from ummanu.board.sprint_read import CURRENT_TASKS_FIELD
 from ummanu.board.sql_rows import (
     board_row,
     comment_marker,
@@ -212,6 +213,11 @@ class SqlSprintRecords:
             "ORDER BY sprint_ref, ordinal, ctid",
             (references,),
         ))
+        current_tasks = _grouped(self.client._query(
+            "SELECT sprint_ref, task_ref FROM sprint_current_tasks WHERE sprint_ref = ANY(%s::text[]) "
+            "ORDER BY sprint_ref, ordinal",
+            (references,),
+        ))
         projects = _grouped(self.client._query(
             "SELECT sprint_ref, project_id, reserved FROM sprint_projects "
             "WHERE sprint_ref = ANY(%s::text[]) ORDER BY sprint_ref, ordinal, project_id",
@@ -246,6 +252,12 @@ class SqlSprintRecords:
                 "sprint_goal": str(goal), "sprint_definition_of_done": str(dod),
                 "sprint_status": str(status), "sprint_current_task": str(current or ""),
             }
+            # The column names the set's first ref; the list only where it says more than that, so
+            # a sprint with one current card reads exactly as it did before the set.
+            if len(current_tasks.get(reference, [])) > 1:
+                values[CURRENT_TASKS_FIELD] = json.dumps(
+                    [str(task) for task in current_tasks[reference]], separators=(",", ":")
+                )
             values["sprint_repositories"] = json.dumps(
                 repositories.get(reference, []), separators=(",", ":")
             )
@@ -451,6 +463,38 @@ class SqlSprintRecords:
                     ),
                 )
 
+    def _replace_current_tasks(self, reference: str, values: dict[str, Any]) -> list[str]:
+        """Rewrite the sprint's current set from a metadata write and answer it, refusing a ref
+        that is not a card of this sprint before anything is written."""
+        if CURRENT_TASKS_FIELD in values:
+            current = [str(task) for task in json.loads(str(values[CURRENT_TASKS_FIELD]) or "[]")]
+            single = values.get("sprint_current_task")
+            if single is not None and str(single) != (current[0] if current else ""):
+                raise self._error("sprint_current_task must name the first ref of sprint_current_tasks")
+        else:
+            single = str(values["sprint_current_task"])
+            current = [single] if single else []
+        if len(set(current)) != len(current):
+            raise self._error(f"Sprint current tasks name a card twice: {current}")
+        linked = {
+            str(task) for (task,) in self.client._query(
+                "SELECT task_ref FROM tasks WHERE task_ref = ANY(%s::text[]) AND sprint_ref = %s",
+                (current, reference),
+            )
+        } if current else set()
+        for task in current:
+            if task not in linked:
+                raise self._error(f"Sprint current task {task!r} is not a Card linked to {reference}")
+        self.client._execute("DELETE FROM sprint_current_tasks WHERE sprint_ref = %s", (reference,))
+        if current:
+            self.client._execute(
+                "INSERT INTO sprint_current_tasks (sprint_ref, task_ref, ordinal) "
+                "SELECT %s, task_ref, ordinal - 1 "
+                "FROM unnest(%s::text[]) WITH ORDINALITY AS c(task_ref, ordinal)",
+                (reference, current),
+            )
+        return current
+
     def _request(self, reference: str, operation: str | None = None) -> tuple[str, dict[str, Any]] | None:
         clause = " AND operation = %s" if operation else ""
         params: tuple[Any, ...] = (reference, operation) if operation else (reference,)
@@ -469,24 +513,16 @@ class SqlSprintRecords:
         scalar = {
             "sprint_goal": "goal", "sprint_definition_of_done": "definition_of_done",
             "sprint_product": "product_id",
-            "sprint_current_task": "current_task_ref",
         }
         for key, column in scalar.items():
             if key in values:
                 text = str(values[key])
-                if key == "sprint_current_task" and text and not self.client._query(
-                    "SELECT 1 FROM tasks WHERE task_ref = %s AND sprint_ref = %s",
-                    (text, reference),
-                ):
-                    raise self._error(
-                        f"Sprint current task {text!r} is not a Card linked to {reference}"
-                    )
                 assignments.append(f"{column} = %s")
-                params.append(
-                    (text or None)
-                    if key in {"sprint_product", "sprint_current_task"}
-                    else text
-                )
+                params.append((text or None) if key == "sprint_product" else text)
+        if CURRENT_TASKS_FIELD in values or "sprint_current_task" in values:
+            current = self._replace_current_tasks(reference, values)
+            assignments.append("current_task_ref = %s")
+            params.append(current[0] if current else None)
         if "sprint_observer" in values:
             assignments.append("observer = %s::jsonb")
             params.append(str(values["sprint_observer"]) or None)

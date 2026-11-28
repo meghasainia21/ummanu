@@ -48,6 +48,45 @@ RESUME_FIELDS = (
     "next_safe_step",
 )
 
+#: The ordered current refs of a sprint, carried only when it has more than one;
+#: `sprint_current_task` names the first.
+CURRENT_TASKS_FIELD = "sprint_current_tasks"
+
+
+def stored_current_tasks(meta: Mapping[str, str]) -> list[str]:
+    """The sprint's current refs in the order they were set, from its stored metadata."""
+    listed = meta.get(CURRENT_TASKS_FIELD)
+    if listed:
+        return [str(ref) for ref in json.loads(listed)]
+    single = meta.get("sprint_current_task") or ""
+    return [single] if single else []
+
+
+def public_current_task(status: str, stored: str | None) -> str | None:
+    """The current card a read output shows for a sprint: none for a closed one, else
+    the stored one. A closed sprint has no current card, whatever its row still holds
+    (PO decision of 2026-09-26, issue:002bce88).
+    """
+    return None if status == SprintState.CLOSED.value else (stored or None)
+
+
+def public_current_tasks(status: str, stored: list[str]) -> list[str]:
+    """Every current card a read output shows for a sprint, under `public_current_task`'s rule."""
+    return [] if status == SprintState.CLOSED.value else list(stored)
+
+
+def with_live_current_tasks(sprint: dict[str, Any], cards: list[dict[str, Any]]) -> None:
+    """Narrow a sprint document read with its cards to the current refs a reader shows: a Done or
+    archived card drops out while another current card is still open and not Done."""
+    states = {
+        str(card.get("ref") or ""): str(card.get("state") or "") for card in cards if not card.get("closed")
+    }
+    live = [ref for ref in sprint["current_tasks"] if ref in states and states[ref] != "done"]
+    current = live or list(sprint["current_tasks"])
+    sprint["current_tasks"] = current
+    sprint["current_task"] = current[0] if current else None
+
+
 def _default_now() -> str:
     return rfc3339(now())
 

@@ -8,6 +8,7 @@ requires the historical document.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -18,7 +19,32 @@ from ummanu.board.models import SprintState
 from ummanu.board.owner_decisions import parse_decisions
 from ummanu.board.roles import Role
 from ummanu.board.sprint_admission import SprintAdmission
-from ummanu.board.sprint_read import SprintBudget
+from ummanu.board.sprint_read import CURRENT_TASKS_FIELD, SprintBudget
+from ummanu.kernel.errors import TaskError
+
+
+def changed_current_tasks(stored: list[str], task: str, change: str, sprint: str) -> list[str]:
+    """The current set after one change: `set` leaves exactly `task`, `add` appends it and refuses a
+    ref the set holds, `clear` drops it and refuses a ref outside the set."""
+    if change == "clear":
+        if task not in stored:
+            raise TaskError("validation", f"{task} is not a current task of {sprint}", 2)
+        return [ref for ref in stored if ref != task]
+    if change == "add":
+        if task in stored:
+            raise TaskError("validation", f"{task} is already a current task of {sprint}", 2)
+        return [*stored, task]
+    if change != "set":
+        raise TaskError("validation", f"a current task change is set, add or clear, not {change!r}", 2)
+    return [task]
+
+
+def current_task_values(current: list[str]) -> dict[str, str]:
+    """The sprint metadata that stores this current set: the list, and its first ref for older readers."""
+    return {
+        "sprint_current_task": current[0] if current else "",
+        CURRENT_TASKS_FIELD: json.dumps(current, separators=(",", ":")),
+    }
 
 
 def _strings(value: Any) -> tuple[str, ...]:

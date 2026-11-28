@@ -628,6 +628,10 @@ class CardStoreClient(SqlCardClient):
                 "(SELECT task_ref FROM tasks WHERE board_key = %s)",
                 (int(key),),
             )
+            self._execute(
+                "DELETE FROM sprint_current_tasks WHERE task_ref = (SELECT task_ref FROM tasks WHERE board_key = %s)",
+                (int(key),),
+            )
             self._arrange("saveTaskMetadata", task_id=key, values={"sprint_ref": sprint})
 
     def next_key(self) -> int:
