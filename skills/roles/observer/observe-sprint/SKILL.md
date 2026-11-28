@@ -226,8 +226,9 @@ of these hold:
 
 Otherwise work stays sequential: the next card only after the previous one is fully analysed, and a
 card that needs another's result is cut with `--blocked-by <ref>`. Each card is still analysed on its
-own at Assessment; a red or Blocked card does not stop deciding the other. Point `sprint current-task`
-at the card cut last.
+own at Assessment; a red or Blocked card does not stop deciding the other. Keep `sprint current-task`
+equal to the active cards: `--task` names the one card of a single-card cut, `--add` adds a second card
+cut beside it, and `--clear` drops a card once it is Done or leaves the sprint's work.
 
 Before a `code` card, take the first route that works and record it in the card or resume:
 
@@ -278,6 +279,8 @@ python3 -P -m ummanu task create --role observer --actor observer \
   --head <worker-profile> --review-head <reviewer-profile> \
   --slug <2-4-words> --estimate-minutes <N> --body-file <spec.md>
 python3 -P -m ummanu sprint current-task --ref <sprint-ref> --role observer --actor observer --task <card-ref>
+python3 -P -m ummanu sprint current-task --ref <sprint-ref> --role observer --actor observer --add <second-card-ref>
+python3 -P -m ummanu sprint current-task --ref <sprint-ref> --role observer --actor observer --clear <finished-card-ref>
 ```
 
 In a structured sprint every fresh card names exactly one `--dod-item`, the item its evidence serves.

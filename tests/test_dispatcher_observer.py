@@ -2200,6 +2200,86 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
         self.assertEqual(record.delivery.acknowledged_through, first_id)
         self.assertEqual(record.delivery.through_event, self.audit.events()[-1]["event_id"])
 
+    def link_two_current_cards(self) -> None:
+        """Both seeded cards in `sprint:1`, the way an observer cutting two code cards leaves them."""
+        self.board.save_metadata(12, sprint_ref="sprint:1")
+        self.board.save_metadata(13, sprint_ref="sprint:1")
+
+    def test_each_of_two_cards_wakes_the_observer_and_a_later_ack_loses_neither(self) -> None:
+        self.open_sprint()
+        self.link_two_current_cards()
+        self.runtime.production_tick()
+        self.host.observer_status_result = {"last_activity": time.time() - 2, "idle": True}
+        self.writer.comment(
+            role="dispatcher",
+            actor="dispatcher",
+            reference="ummanu-510",
+            body="first card parked",
+            request_id="event-of-first-card",
+        )
+        first = self.runtime.production_tick()
+        first_id = "evt_event-of-first-card_semantic"
+        self.assertEqual([row["action"] for row in self.actions(first)], ["observer-nudged"])
+        self.assertEqual(self.observers()["sprint:1"].delivery.through_event, first_id)
+        # The second card's event lands while the head still works the first card's batch.
+        self.host.observer_status_result = {"last_activity": time.time(), "idle": False}
+        self.writer.comment(
+            role="dispatcher",
+            actor="dispatcher",
+            reference="ummanu-511",
+            body="second card parked",
+            request_id="event-of-second-card",
+        )
+        waiting = self.runtime.production_tick()
+        self.assertEqual([row["action"] for row in self.actions(waiting)], ["observer-wake-pending"])
+        self.assertEqual(self.observers()["sprint:1"].delivery.through_event, first_id)
+        entry = {
+            "selected_step": "decide the first card",
+            "selected_why": "its verdict parked",
+            "rejected_alternatives": "wait",
+            "current_task": "ummanu-510",
+            "dod_state": "open",
+            "next_safe_step": "wait",
+        }
+        self.acknowledge_delivery(entry, request_id="first-card-resume")
+        self.host.observer_status_result = {"last_activity": time.time() - 2, "idle": True}
+
+        second = self.runtime.production_tick()
+
+        second_id = "evt_event-of-second-card_semantic"
+        record = self.observers()["sprint:1"]
+        self.assertEqual([row["action"] for row in self.actions(second)], ["observer-nudged"])
+        self.assertEqual(record.delivery.acknowledged_through, first_id)
+        self.assertEqual(record.delivery.through_event, second_id)
+        self.acknowledge_delivery({**entry, "current_task": "ummanu-511"}, request_id="second-card-resume")
+        settled = self.runtime.production_tick()
+        self.assertEqual([row["action"] for row in self.actions(settled)], ["observer-idle"])
+        self.assertEqual(self.observers()["sprint:1"].delivery.acknowledged_through, second_id)
+        self.assertEqual(self.host.observer_nudges, ["sprint:1", "sprint:1"])
+
+    def test_a_relaunched_observer_is_handed_both_current_cards(self) -> None:
+        self.open_sprint()
+        self.link_two_current_cards()
+        self.runtime.production_tick()
+        writer = SprintWriter(self.board, data_dir=self.data_dir)  # type: ignore[arg-type]
+        writer.set_current_task(
+            role="observer", actor="observer", reference="sprint:1", task_reference="ummanu-510",
+            request_id="current-first-card",
+        )
+        writer.set_current_task(
+            role="observer", actor="observer", reference="sprint:1", task_reference="ummanu-511",
+            change="add", request_id="current-second-card",
+        )
+        self.kill_observer()
+
+        self.runtime.production_tick()
+
+        self.assertEqual(self.host.observers, ["sprint:1", "sprint:1"])
+        prompt = (Path(self.host.observer_workspace("sprint:1")) / "SPRINT.md").read_text(encoding="utf-8")
+        self.assertIn("## Current cards\n\n- ummanu-510\n- ummanu-511\n", prompt)
+        status = SprintReader(self.board, data_dir=self.data_dir).status("sprint:1")  # type: ignore[arg-type]
+        self.assertEqual(status["current_tasks"], ["ummanu-510", "ummanu-511"])
+
     def test_owner_cutoff_outweighs_a_stale_resume_even_with_reversed_event_times(self) -> None:
         """sprint:1432 order: plan, owner cutoff, then an acknowledgement retaining the plan."""
         self.open_sprint()
