@@ -20,7 +20,7 @@ from ummanu._fsutil import file_lock
 from ummanu.board.e2e_record import e2e_state
 from ummanu.dispatch import e2e_stage
 from ummanu.dispatch.gate import GateResult
-from ummanu.dispatch.gate_receipt import mint_gate_receipt
+from ummanu.dispatch.gate_receipt import ReconcileRefusal, mint_gate_receipt
 from ummanu.dispatch.runtime import DispatcherRuntime
 from ummanu.dispatch.state import new_attempt_id, now_rfc3339
 
@@ -74,6 +74,8 @@ class E2eGitHubHost(FakeHost):
         # merges a newer base; and the SHA pairs `reconcile_reviewed_base_move` accepts as base-only.
         self.move_on_gate: list[str] = []
         self.base_only: set[tuple[str, str]] = set()
+        # The refusal every other pair gets.
+        self.refusal = ReconcileRefusal("foreign_commits:1", "1 non-merge commits since the reviewed SHA are not on the base")
 
     # the github gate, green with an exact-SHA receipt unless a test scripts it
     def gate_check(self, task: dict, record) -> GateResult:
@@ -94,11 +96,11 @@ class E2eGitHubHost(FakeHost):
 
     def reconcile_reviewed_base_move(
         self, task: dict, record, reviewed_commit: str, current_commit: str
-    ) -> dict[str, str | int] | None:
+    ) -> dict[str, str | int] | ReconcileRefusal:
         """The real rule's answer, scripted: only a declared pair is a base-only move."""
         self.calls.append("reconcile_reviewed_base_move")
         if (reviewed_commit, current_commit) not in self.base_only:
-            return None
+            return self.refusal
         return {
             "reviewed_sha": reviewed_commit,
             "head_sha": current_commit,

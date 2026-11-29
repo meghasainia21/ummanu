@@ -21,8 +21,10 @@ candidates listed, and none within the identification window Blocks it too. A di
 Blocks the card with GitHub's answer.
 
 Carrying a green run. A green run authorizes its own SHA, and a SHA that `reconcile_reviewed_base_move`
-(the rule that carries a review) reconciles it to: base history only, the card's own paths unchanged.
-The reconciliation is recorded on the run and in the attestation. Any other SHA runs the stage again.
+(the rule that carries a review) reconciles it to: base history and clean merges only, the card's own
+paths unchanged. The reconciliation is recorded on the run and in the attestation. A `git_error` refusal
+dispatches nothing and spends no run: the stage asks again on the next tick. Any other refusal runs the
+stage again.
 
 Wait. Once the run is identified the dispatcher creates a `wait` card for it (`dispatch/wait_cards.py`),
 in the code card's sprint, with the adapter's deadline and the return address `card:<ref>`, under a
@@ -88,7 +90,7 @@ from ummanu.dispatch.e2e import (
     red_evidence,
     run_head_sha,
 )
-from ummanu.dispatch.gate_receipt import is_exact_sha
+from ummanu.dispatch.gate_receipt import ReconcileRefusal, is_exact_sha
 from ummanu.dispatch.gate_types import GateResult, _fingerprint as _gate_fingerprint
 from ummanu.dispatch.github_ci import _name_with_owner
 from ummanu.dispatch.helpers import _legacy_worker_branch, safe_one_line, scrub_host_output
@@ -210,7 +212,17 @@ def run_stage(
     if carried is not None:
         # The rule that carries a review across a base-only move carries the e2e result too.
         reconciliation = runtime.host.reconcile_reviewed_base_move(task, record, carried.sha, sha)
-        if reconciliation is not None:
+        if isinstance(reconciliation, ReconcileRefusal) and reconciliation.unanswered:
+            # Git's silence says nothing about the move: no run is dispatched or charged on it.
+            return {
+                **_outcome(ref, attempt_id, "e2e-reconciliation-retry", step=step, sha=sha),
+                "status": "degraded",
+                "reason": (
+                    f"git did not answer whether the green e2e run on `{carried.sha[:12]}` carries to "
+                    f"`{sha[:12]}` ({reconciliation.text()}); the stage asks again on the next tick"
+                ),
+            }
+        if not isinstance(reconciliation, ReconcileRefusal):
             entry = dict(reconciliation)
             if entry not in carried.reconciled:
                 carried.reconciled.append(entry)

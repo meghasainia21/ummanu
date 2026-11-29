@@ -31,7 +31,12 @@ from ummanu.dispatch import (
     runtime as runtime_module,
 )
 from ummanu.dispatch.gate import GateResult
-from ummanu.dispatch.gate_receipt import AcceptedGreenGate, InvalidAttestation, mint_gate_receipt
+from ummanu.dispatch.gate_receipt import (
+    AcceptedGreenGate,
+    InvalidAttestation,
+    ReconcileRefusal,
+    mint_gate_receipt,
+)
 from ummanu.dispatch.production import _budget_event_type
 from ummanu.dispatch.stage_migration import reconcile_validation
 from ummanu.dispatch.state import DispatcherRecord
@@ -527,6 +532,7 @@ class PostReviewOutcomeTests(unittest.TestCase):
         self.gate_moves: list[str] = []
         self.base_only: set[tuple[str, str]] = set()
         self.receipt_on: str | None = None
+        self.refusal: ReconcileRefusal | None = None
         self.mode, self.noop = "github", False
         self.comments: list[str] = []
         runtime = self.runtime = mock.Mock()
@@ -570,8 +576,10 @@ class PostReviewOutcomeTests(unittest.TestCase):
         return GateResult("green", "CI green", attestation=receipt)
 
     def reconcile(self, task, record, reviewed, current):
+        if self.refusal is not None:
+            return self.refusal
         if (reviewed, current) not in self.base_only:
-            return None
+            return ReconcileRefusal("paths_changed:2", "2 of the 2 reviewed paths differ between the reviewed SHA and HEAD")
         return {"reviewed_sha": reviewed, "head_sha": current, "base_sha": self.BASE, "reviewed_paths": 2}
 
     def park(self):
@@ -631,7 +639,7 @@ class PostReviewOutcomeTests(unittest.TestCase):
                 self.rework.assert_not_called()
 
     def test_paths_overlapping_the_base_give_rework_with_a_fresh_review(self):
-        overlap = "the commits since the reviewed SHA are not base-only over unchanged candidate paths"
+        overlap = "reconciliation refused `paths_changed:2`"
         self.gate_moves = [self.MERGED]
         self.assert_rework_at_validate(self.park(), self.MERGED, overlap)
         self.setUp()
@@ -693,7 +701,32 @@ class PostReviewOutcomeTests(unittest.TestCase):
         self.gate_moves = [self.REMERGED]
         self.assert_rework_at_release(
             self.release(), self.REMERGED,
-            "the commits since the reviewed SHA are not base-only over unchanged candidate paths")
+            "reconciliation refused `paths_changed:2`")
+
+    def test_a_git_step_without_an_answer_keeps_the_card_and_its_verdict_at_both_seams(self):
+        unanswered = ReconcileRefusal("git_error:review reconciliation path contents", "exit 128: fatal: bad object")
+        for seam in ("validate", "release"):
+            with self.subTest(seam=seam):
+                self.setUp()
+                self.gate_moves = [self.MERGED]
+                self.refusal = unanswered
+                if seam == "release":
+                    self.record.worker_continuation.begin_park("review", 0, "review:green", "green")
+                    self.record.worker_continuation.confirm_park()
+                before = self.record.to_json()
+                outcome = self.park() if seam == "validate" else self.release()
+                self.assertEqual(outcome["status"], "degraded")
+                self.assertEqual(outcome["action"], "review-reconciliation-retry")
+                self.assertIn("`git_error:review reconciliation path contents`", outcome["reason"])
+                self.assertEqual(self.record.to_json(), before)
+                self.rework.assert_not_called()
+                self.terminal.assert_not_called()
+                self.runtime.writer.move.assert_not_called()
+                self.runtime.host.complete_green.assert_not_called()
+                self.refusal = None
+                self.base_only = {(self.REVIEWED, self.MERGED)}
+                expected = "assessment" if seam == "validate" else "done"
+                self.assertEqual((self.park() if seam == "validate" else self.release())["to"], expected)
 
     def test_a_head_move_after_release_admission_blocks_the_merge(self):
         self.gate_moves = [self.MERGED]

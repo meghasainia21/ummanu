@@ -16,6 +16,7 @@ from tests.fakes.tasks import CardSeed
 from tests.head_registry import write_installed_pair
 from ummanu.checkpoint import PUSH_INTERVAL_SECONDS, CheckpointResult, is_push_due
 from ummanu.dispatch.gate import GateResult
+from ummanu.dispatch.gate_receipt import ReconcileRefusal
 from ummanu.dispatch.heartbeat import run_heartbeat_identity
 from ummanu.dispatch.host import (
     CommandHostRuntime,
@@ -678,6 +679,10 @@ class FakeHost:
         self.commit = "c0ffee1234567890"
         # The `origin/<base>` commit the review outcome reads.
         self.base = "ba5e000000000000"
+        # What the post-review reconciliation answers for any moved HEAD.
+        self.reconcile_answer: dict[str, str | int] | ReconcileRefusal = ReconcileRefusal(
+            "paths_changed:1", "1 of the 1 reviewed paths differ between the reviewed SHA and HEAD: `work.txt`"
+        )
         # What the worker checkout says against its base; a test ages it to make a round quiet.
         self.round_workspace_result = WorkspaceReading()
         # The retained checkout a headless recovery binds (secretary-1544): bound and clean on the
@@ -1750,9 +1755,9 @@ class FakeHost:
 
     def reconcile_reviewed_base_move(
         self, task: dict, record, reviewed_commit: str, current_commit: str
-    ) -> dict[str, str | int] | None:
+    ) -> dict[str, str | int] | ReconcileRefusal:
         self.calls.append("reconcile_reviewed_base_move")
-        return None
+        return self.reconcile_answer
 
     def teardown(self, record) -> None:
         self.calls.append("teardown")

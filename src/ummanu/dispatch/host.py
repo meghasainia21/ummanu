@@ -31,7 +31,7 @@ from ummanu.dispatch.gate import (
     gate_check as _gate_check,
     validation_ci as _validation_ci,
 )
-from ummanu.dispatch.gate_receipt import is_exact_sha as _is_exact_sha
+from ummanu.dispatch.gate_receipt import ReconcileRefusal, is_exact_sha as _is_exact_sha
 from ummanu.dispatch.git_workspace import (
     WORKSPACES_DIR as GIT_WORKSPACES_DIR,
     GitWorkspaceManager,
@@ -46,6 +46,7 @@ from ummanu.dispatch.helpers import (
     _round_report_ids,
     _round_worker_check,
     _tail,
+    safe_one_line,
     scrub_host_output,
 )
 from ummanu.dispatch.host_runtime.catalog import InstanceCatalog, _same_repo, live_root_project_refusal
@@ -183,6 +184,15 @@ def _blocked_actions_and_their_infrastructure_twins(*actions: str) -> tuple[str,
         seen.setdefault(action, None)
         seen.setdefault(_infrastructure_action(action), None)
     return tuple(seen)
+
+
+class _GitUnanswered(Exception):
+    """A reconciliation git step that gave no usable answer."""
+
+    def __init__(self, step: str, detail: str) -> None:
+        super().__init__(f"{step}: {detail}")
+        self.step = step
+        self.detail = detail
 
 
 @dataclass(frozen=True)
@@ -874,55 +884,105 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         record: DispatcherRecord,
         reviewed_commit: str,
         current_commit: str,
-    ) -> dict[str, str | int] | None:
-        """Accept only base-owned history that leaves every reviewed path unchanged.
+    ) -> dict[str, str | int] | ReconcileRefusal:
+        """The reconciliation facts when `reviewed_commit..current_commit` is base history plus clean
+        merges leaving every reviewed path byte-identical, otherwise the one refusal that decided it.
 
-        All refs are local objects already fetched by the gate. Any missing or unreadable
-        answer denies reconciliation.
+        All refs are local objects already fetched by the gate.
         """
         if self.mode == "noop" or not record.workspace:
-            return None
+            raise HostError("review reconciliation needs a real host and a workspace checkout")
         workspace = record.workspace
+
+        def git(
+            label: str, *args: str, answers: tuple[int, ...] = (0,)
+        ) -> subprocess.CompletedProcess[str]:
+            try:
+                completed = self.run_capture(["git", "-C", workspace, *args], label)
+            except (HostError, UnicodeError) as exc:
+                raise _GitUnanswered(label, str(exc)) from None
+            if completed.returncode not in answers:
+                text = (completed.stderr or completed.stdout or "").strip()
+                raise _GitUnanswered(label, f"exit {completed.returncode}: {_tail(text)}")
+            return completed
+
+        def exact(label: str, sha: str) -> str:
+            if not _is_exact_sha(sha):
+                raise _GitUnanswered(label, f"not an exact commit SHA: {sha!r}")
+            return sha
+
         try:
-            base = self.catalog.integration_base(
-                task["project"], task.get("workspace", {}).get("base_branch")
-            )
-            base_sha = self._run(
-                ["git", "-C", workspace, "rev-parse", "--verify", f"origin/{base}^{{commit}}"],
-                "review reconciliation base",
-            ).stdout.strip()
-            if not all(_is_exact_sha(sha) for sha in (reviewed_commit, current_commit, base_sha)):
-                return None
-            self._run(
-                ["git", "-C", workspace, "merge-base", "--is-ancestor", reviewed_commit, current_commit],
+            exact("review reconciliation ancestry", reviewed_commit)
+            exact("review reconciliation ancestry", current_commit)
+            try:
+                base = self.catalog.integration_base(
+                    task["project"], task.get("workspace", {}).get("base_branch")
+                )
+            except HostError as exc:
+                raise _GitUnanswered("review reconciliation base", str(exc)) from None
+            base_sha = exact("review reconciliation base", git(
+                "review reconciliation base", "rev-parse", "--verify", f"origin/{base}^{{commit}}"
+            ).stdout.strip())
+            ancestry = git(
                 "review reconciliation ancestry",
+                "merge-base", "--is-ancestor", reviewed_commit, current_commit,
+                answers=(0, 1),
             )
-            unreviewed = self._run(
-                ["git", "-C", workspace, "rev-list", "--no-merges", f"{reviewed_commit}..{current_commit}", "--not", base_sha],
-                "review reconciliation candidate commits",
-            ).stdout.strip()
-            if unreviewed:
-                return None
-            fork = self._run(
-                ["git", "-C", workspace, "merge-base", reviewed_commit, base_sha],
-                "review reconciliation fork",
-            ).stdout.strip()
-            if not _is_exact_sha(fork):
-                return None
-            changed = self._run(
-                ["git", "-C", workspace, "diff", "--name-only", "-z", "--no-renames", fork, reviewed_commit],
+            if ancestry.returncode == 1:
+                return ReconcileRefusal(
+                    "not_ancestor", f"HEAD `{current_commit}` does not descend from the reviewed SHA"
+                )
+            span = (f"{reviewed_commit}..{current_commit}", "--not", base_sha)
+            foreign = git(
+                "review reconciliation candidate commits", "rev-list", "--no-merges", *span
+            ).stdout.split()
+            if foreign:
+                return ReconcileRefusal(
+                    f"foreign_commits:{len(foreign)}",
+                    f"{len(foreign)} non-merge commits since the reviewed SHA are not on `origin/{base}`, "
+                    f"newest `{foreign[0]}`",
+                )
+            for merge in git("review reconciliation merges", "rev-list", "--merges", *span).stdout.split():
+                clean = git(
+                    "review reconciliation merge replay",
+                    "merge-tree", "--write-tree", "--allow-unrelated-histories", f"{merge}^1", f"{merge}^2",
+                    answers=(0, 1),
+                )
+                replayed = clean.stdout.split("\n", 1)[0].strip()
+                recorded = git(
+                    "review reconciliation merge tree", "rev-parse", f"{merge}^{{tree}}"
+                ).stdout.strip()
+                if clean.returncode == 1 or replayed != recorded:
+                    return ReconcileRefusal(
+                        f"merge_not_clean:{merge}",
+                        "its tree is not the conflict-free automatic merge of its first two parents",
+                    )
+            fork = exact("review reconciliation fork", git(
+                "review reconciliation fork", "merge-base", reviewed_commit, base_sha
+            ).stdout.strip())
+            changed = git(
                 "review reconciliation reviewed paths",
+                "diff", "--name-only", "-z", "--no-renames", fork, reviewed_commit,
             ).stdout
             if changed and not changed.endswith("\0"):
-                return None
+                raise _GitUnanswered("review reconciliation reviewed paths", "unterminated path list")
             paths = changed.split("\0")[:-1] if changed else []
             if paths:
-                self._run(
-                    ["git", "-C", workspace, "diff", "--quiet", reviewed_commit, current_commit, "--", *paths],
+                differing = git(
                     "review reconciliation path contents",
-                )
-        except (HostError, KeyError, TypeError, UnicodeError):
-            return None
+                    "diff", "--name-only", "-z", "--no-renames", reviewed_commit, current_commit, "--", *paths,
+                ).stdout.split("\0")[:-1]
+                if differing:
+                    named = ", ".join(f"`{path}`" for path in differing[:5])
+                    return ReconcileRefusal(
+                        f"paths_changed:{len(differing)}",
+                        safe_one_line(
+                            f"{len(differing)} of the {len(paths)} reviewed paths differ between the "
+                            f"reviewed SHA and HEAD: {named}"
+                        ),
+                    )
+        except _GitUnanswered as exc:
+            return ReconcileRefusal(f"git_error:{exc.step}", safe_one_line(scrub_host_output(exc.detail)))
         return {
             "reviewed_sha": reviewed_commit,
             "head_sha": current_commit,

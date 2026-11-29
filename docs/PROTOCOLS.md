@@ -1031,19 +1031,38 @@ document, replaces it with the fresh post-review receipt in the Assessment deliv
 fresh final receipt into the release audit after the mandatory exact-SHA pre-merge re-check.
 
 After review, `release_lifecycle.review_outcome` reads the reviewed SHA, HEAD and `origin/<base>`
-again before every Assessment park, release attestation and merge, and ends in one of three
+again before every Assessment park, release attestation and merge, and ends in one of four
 outcomes; a saved earlier outcome authorises nothing:
 
 - `unchanged`: HEAD is the reviewed SHA.
-- `reconciled`: the reviewed commit is an ancestor of HEAD, every intervening commit outside
-  `origin/<base>` is a merge commit, every path changed from `merge-base(reviewed commit,
-  origin/<base>)` to the reviewed commit is byte-for-byte unchanged at HEAD, and HEAD carries an
-  AttestedReceipt. A later base move is judged again from the reviewed SHA and needs a receipt on
-  its own HEAD. The release audit names the outcome, the reviewed SHA, HEAD, base SHA and reviewed
-  path count.
-- `rework`: anything else, including InvalidAttestation and an unreadable git answer. The outcome
-  and the three SHAs go into the reason: at Validate the card returns to the worker, at the release
-  it is Blocked, and either way the next verdict comes from a fresh review.
+- `reconciled`: HEAD carries an AttestedReceipt and `reconcile_reviewed_base_move` accepts the
+  move. A later base move is judged again from the reviewed SHA and needs a receipt on its own HEAD.
+  The release audit names the outcome, the reviewed SHA, HEAD, base SHA and reviewed path count.
+- `rework`: InvalidAttestation, or a named refusal of `reconcile_reviewed_base_move` other than
+  `git_error`. The outcome, the three SHAs and the refusal code go into the reason: at Validate the
+  card returns to the worker, at the release it is Blocked, and either way the next verdict comes
+  from a fresh review.
+- `unanswered`: the refusal `git_error:<step>`. Git did not answer, which says nothing about the
+  commits, so nothing moves: no rework, no Blocked move, the verdict and the park stay, the tick
+  outcome (`review-reconciliation-retry`) names the step, and the next tick asks again, as a gate
+  transport failure does.
+
+`reconcile_reviewed_base_move` (`dispatch/host.py`) reads only local objects the gate fetched and
+runs these checks in order; the first that fails decides its one refusal:
+
+1. The base: `origin/<base>` resolves to an exact commit.
+2. Ancestry: the reviewed SHA is an ancestor of HEAD, else `not_ancestor`.
+3. Foreign commits: no non-merge commit in `reviewed..HEAD` is outside `origin/<base>`, else
+   `foreign_commits:<count>`.
+4. Clean merges: every merge commit M in `reviewed..HEAD` outside `origin/<base>` has the tree
+   `git merge-tree --write-tree M^1 M^2` produces without conflicts, else `merge_not_clean:<M>`. An
+   evil merge (an automatic merge plus any further edit) and a hand-resolved conflict both fail it.
+5. Paths: every path changed from `merge-base(reviewed SHA, origin/<base>)` to the reviewed SHA is
+   byte-for-byte unchanged at HEAD, else `paths_changed:<count>` with the count of changed paths.
+
+A step whose git command fails to run, exits outside its defined answers or prints an unreadable
+answer gives `git_error:<step>` with the step's label (for example `git_error:review reconciliation
+path contents`) instead of a verdict about the commits.
 
 The existing instance publication recovery remains a separate exception.
 
@@ -1719,12 +1738,16 @@ with the e2e result on it, and a red e2e never parks.
 The stage proceeds only on a SHA with a green run of its own, or one reconciled to a green run:
 - the validated SHA has a green run: proceed;
 - otherwise, the newest green run's SHA reconciles to it through `reconcile_reviewed_base_move`: proceed.
-  This is the rule that carries a review across a base-only move. Nothing between the two SHAs but base
-  history, and the card's own changed paths byte-identical. The reconciliation is recorded on the green
-  entry (`reconciled`, shown in `task show` as `reconciled_to`) and in the attestation of the park or the
-  release audit (`E2E/base reconciliation: ...`);
-- otherwise, the green run does not authorize this SHA: the stage runs again for it, which counts
-  against the e2e run budget ([below](#the-e2e-run-budget)).
+  This is the rule that carries a review across a base-only move
+  ([post-review outcomes](#dispatcher-owned-exact-sha-gate-receipt)): nothing between the two SHAs
+  but base history and clean merges, and the card's own changed paths byte-identical. The
+  reconciliation is recorded on the green entry (`reconciled`, shown in `task show` as
+  `reconciled_to`) and in the attestation of the park or the release audit
+  (`E2E/base reconciliation: ...`);
+- otherwise, on the refusal `git_error:<step>`: nothing is dispatched and no run is charged; the tick
+  outcome (`e2e-reconciliation-retry`) names the step and the stage asks again on the next tick;
+- otherwise, on any other refusal, the green run does not authorize this SHA: the stage runs again
+  for it, which counts against the e2e run budget ([below](#the-e2e-run-budget)).
 
 A base-only move does not invalidate an e2e result for the card's own change, as it does not invalidate
 a review; CI still gates the new SHA. This avoids re-paying a long run for every base move on an active

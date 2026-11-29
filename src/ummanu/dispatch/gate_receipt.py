@@ -178,10 +178,30 @@ def receiptless_policy(gate_mode: str, *, noop: bool) -> bool:
 
 
 @dataclass(frozen=True)
-class ReviewOutcome:
-    """How a verdict on `reviewed_sha` stands at HEAD: `unchanged`, `reconciled` or `rework`.
+class ReconcileRefusal:
+    """Why a verdict on one SHA does not carry to another: `code` names the rule, `detail` the facts.
 
-    `reconciled` is base-only history over unchanged candidate paths with an AttestedReceipt on HEAD.
+    `git_error:<step>` is git not answering that step, which says nothing about the commits.
+    """
+
+    code: str
+    detail: str
+
+    @property
+    def unanswered(self) -> bool:
+        return self.code.startswith("git_error:")
+
+    def text(self) -> str:
+        return f"reconciliation refused `{self.code}`: {self.detail}"
+
+
+@dataclass(frozen=True)
+class ReviewOutcome:
+    """How a verdict on `reviewed_sha` stands at HEAD: `unchanged`, `reconciled`, `rework` or `unanswered`.
+
+    `reconciled` is base history and clean merges over unchanged candidate paths, with an
+    AttestedReceipt on HEAD.
+    `unanswered` is a reconciliation git did not answer: the card stays as it is and is asked again.
     """
 
     kind: str
