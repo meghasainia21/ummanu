@@ -276,12 +276,14 @@ def accept_merge_gate(
     """Accept a green merge gate result once, for the park or the release that follows it.
 
     The post-review outcome is read again just before that effect; `rework` returns the card to
-    the worker for a fresh review.
+    the worker for a fresh review, and `unanswered` leaves the card as it is for the next tick.
     """
     outcome = release_lifecycle.review_outcome(runtime, task, record, result.attestation)
     if outcome is not None and outcome.kind == "rework":
         return _review_rework(runtime, task, record, records, payload, attempt_id,
                               release_lifecycle.rework_reason(outcome))
+    if outcome is not None and outcome.kind == "unanswered":
+        return release_lifecycle.reconcile_retry(task, attempt_id, outcome.facts(), step="review")
     return _accept_green_gate(
         runtime,
         task,
@@ -347,6 +349,8 @@ def read_merge_gate(
     if kind == "drift":
         return _review_rework(runtime, task, record, records, payload, attempt_id, detail), None
     _gate_answered(runtime, ref, record, records, payload)
+    if kind == "unanswered":
+        return release_lifecycle.reconcile_retry(task, attempt_id, detail, step="review"), None
     if kind == "failed":
         return release_lifecycle.block_merge_path(runtime,
             task,

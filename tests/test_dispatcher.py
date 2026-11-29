@@ -14015,6 +14015,7 @@ class ReviewBaseReconciliationTests(unittest.TestCase):
             kind, _, detail = merge_readiness(runtime, task, record)
             self.assertEqual(kind, "drift", detail)
             self.assertIn("review was given", detail)
+            self.assertIn("reconciliation refused `paths_changed:1`", detail)
 
     def test_new_nonmerge_candidate_commit_keeps_drift(self) -> None:
         from types import SimpleNamespace
@@ -14027,6 +14028,7 @@ class ReviewBaseReconciliationTests(unittest.TestCase):
             outcome = review_outcome(SimpleNamespace(host=host), task, record, _receipt_for(workspace))
             assert outcome is not None
             self.assertEqual(outcome.kind, "rework", outcome)
+            self.assertIn("`foreign_commits:1`", outcome.cause)
 
     def test_head_outside_reviewed_history_keeps_drift(self) -> None:
         from types import SimpleNamespace
@@ -14039,8 +14041,9 @@ class ReviewBaseReconciliationTests(unittest.TestCase):
             outcome = review_outcome(SimpleNamespace(host=host), task, record, _receipt_for(workspace))
             assert outcome is not None
             self.assertEqual(outcome.kind, "rework", outcome)
+            self.assertIn("`not_ancestor`", outcome.cause)
 
-    def test_unreadable_base_ref_keeps_drift(self) -> None:
+    def test_unreadable_base_ref_is_unanswered_and_names_the_step(self) -> None:
         from types import SimpleNamespace
 
         from ummanu.dispatch.release_lifecycle import review_outcome
@@ -14051,7 +14054,67 @@ class ReviewBaseReconciliationTests(unittest.TestCase):
             git(workspace, "update-ref", "-d", "refs/remotes/origin/main")
             outcome = review_outcome(SimpleNamespace(host=host), task, record, _receipt_for(workspace))
             assert outcome is not None
-            self.assertEqual(outcome.kind, "rework", outcome)
+            self.assertEqual(outcome.kind, "unanswered", outcome)
+            self.assertIn("`git_error:review reconciliation base`", outcome.cause)
+
+    def _merge_main(self, workspace: Path, base_writer: Path, base_change: tuple[str, str]) -> str:
+        """Move `origin/main` by one commit and start merging it into the card branch, uncommitted."""
+        git(base_writer, "pull", "--quiet", "--ff-only")
+        _commit_file(base_writer, base_change[0], base_change[1], "base change")
+        git(base_writer, "push", "--quiet", "origin", "main")
+        git(workspace, "fetch", "--quiet", "origin")
+        merged = subprocess.run(
+            ["git", "merge", "--no-ff", "--no-commit", "origin/main"],
+            cwd=workspace, capture_output=True, text=True, check=False,
+        )
+        return merged.stdout + merged.stderr
+
+    def _refusal(self, host: GateHost, task: dict, record: DispatcherRecord, head: str) -> str:
+        from ummanu.dispatch.gate_receipt import ReconcileRefusal
+
+        answer = host.reconcile_reviewed_base_move(task, record, record.review_commit, head)
+        assert isinstance(answer, ReconcileRefusal), answer
+        return answer.code
+
+    def _commit_merge(self, workspace: Path) -> str:
+        git(workspace, "add", "-A")
+        git(workspace, "commit", "--quiet", "--no-edit")
+        return git(workspace, "rev-parse", "HEAD")
+
+    def test_a_merge_with_an_extra_edit_outside_the_card_is_not_clean(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace, base_writer, _, host, record, task = self._setup(Path(tmp))
+            self._merge_main(workspace, base_writer, ("base.txt", "base\n"))
+            (workspace / "README.md").write_text("seed\nslipped in by the merge\n", encoding="utf-8")
+            merge = self._commit_merge(workspace)
+            self.assertEqual(self._refusal(host, task, record, merge), f"merge_not_clean:{merge}")
+
+    def test_a_hand_resolved_conflict_merge_is_not_clean(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace, base_writer, _, host, record, task = self._setup(Path(tmp))
+            record.review_commit = _commit_file(workspace, "README.md", "card\n", "card edit")
+            self.assertIn("CONFLICT", self._merge_main(workspace, base_writer, ("README.md", "main\n")))
+            (workspace / "README.md").write_text("card\n", encoding="utf-8")
+            merge = self._commit_merge(workspace)
+            self.assertEqual(self._refusal(host, task, record, merge), f"merge_not_clean:{merge}")
+
+    def test_a_clean_merge_of_main_touching_both_card_files_in_other_hunks_changes_two_paths(self) -> None:
+        lines = "".join(f"line {n}\n" for n in range(12))
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace, base_writer, _, host, record, task = self._setup(Path(tmp))
+            git(workspace, "checkout", "--quiet", "main")
+            _commit_file(workspace, ".github/workflows/ci.yml", lines, "ci")
+            _commit_file(workspace, "README.md", lines, "readme")
+            git(workspace, "push", "--quiet", "origin", "main")
+            git(workspace, "checkout", "--quiet", "pipeline/ummanu-633")
+            git(workspace, "merge", "--quiet", "--no-edit", "main")
+            _commit_file(workspace, ".github/workflows/ci.yml", "card\n" + lines, "card ci")
+            record.review_commit = _commit_file(workspace, "README.md", "card\n" + lines, "card readme")
+            git(base_writer, "pull", "--quiet", "--ff-only")
+            _commit_file(base_writer, ".github/workflows/ci.yml", lines + "main\n", "main ci")
+            self._merge_main(workspace, base_writer, ("README.md", lines + "main\n"))
+            merge = self._commit_merge(workspace)
+            self.assertEqual(self._refusal(host, task, record, merge), "paths_changed:2")
 
 
 class DispatcherGateTests(unittest.TestCase):

@@ -26,7 +26,12 @@ from ummanu.board.terminal_taxonomy import BlockedReason
 from ummanu.dispatch import attempt_accounting, e2e_stage, post_merge, release_activation
 from ummanu.dispatch.decision_pointer import decision_pointer
 from ummanu.dispatch.gate import GateResult, validation_ci
-from ummanu.dispatch.gate_receipt import AcceptedGreenGate, InvalidAttestation, ReviewOutcome
+from ummanu.dispatch.gate_receipt import (
+    AcceptedGreenGate,
+    InvalidAttestation,
+    ReconcileRefusal,
+    ReviewOutcome,
+)
 from ummanu.dispatch.helpers import scrub_host_output
 from ummanu.dispatch.production_checkout import ProductionActivationRefused
 from ummanu.dispatch.state import DispatcherRecord, attempt_request_id as _attempt_request_id
@@ -74,12 +79,26 @@ def review_outcome(
     if isinstance(gate.evidence, InvalidAttestation):
         return rework(f"InvalidAttestation: {gate.evidence.reason}")
     facts = host.reconcile_reviewed_base_move(task, record, reviewed, head)
-    if facts is None:
-        return rework(
-            "the commits since the reviewed SHA are not base-only over unchanged candidate paths, "
-            "or git could not answer"
-        )
+    if isinstance(facts, ReconcileRefusal):
+        if facts.unanswered:
+            return ReviewOutcome("unanswered", reviewed, head, base, 0, facts.text())
+        return rework(facts.text())
     return ReviewOutcome("reconciled", reviewed, head, str(facts["base_sha"]), int(facts["reviewed_paths"]), "")
+
+
+def reconcile_retry(task: dict[str, Any], attempt_id: str, facts: str, *, step: str) -> dict[str, Any]:
+    """The tick outcome of an `unanswered` post-review outcome, given its facts: the card is untouched."""
+    return {
+        "status": "degraded",
+        "step": step,
+        "pilot_ref": task["ref"],
+        "attempt_id": attempt_id,
+        "action": "review-reconciliation-retry",
+        "reason": (
+            f"git did not answer the post-review reconciliation ({facts}); the card and its "
+            "verdict are unchanged and the reconciliation is asked again on the next tick"
+        ),
+    }
 
 
 def rework_reason(outcome: ReviewOutcome) -> str:
@@ -96,11 +115,12 @@ def merge_readiness(
 ) -> tuple[str, GateResult | None, str]:
     """Everything that must hold before this checkout may be merged, read once.
 
-    Returns one of "drift", "transport", "failed", "pending", "red" or "green". Both sides of the
-    seam ask it: Validate before parking a green verdict, and the release again immediately before
-    the merge. "drift" is the post-review outcome `rework`, read after the gate's base refresh.
-    "transport" is deliberately not "failed": a backend that could not be reached says nothing
-    about the checkout, so the caller retries rather than deciding the card on silence.
+    Returns one of "drift", "unanswered", "transport", "failed", "pending", "red" or "green". Both
+    sides of the seam ask it: Validate before parking a green verdict, and the release again
+    immediately before the merge. "drift" and "unanswered" are the post-review outcomes `rework`
+    and `unanswered`, read after the gate's base refresh. "transport" is deliberately not "failed":
+    a backend that could not be reached says nothing about the checkout, so the caller retries
+    rather than deciding the card on silence. "unanswered" is the same for a git step.
     """
     try:
         result = runtime.host.gate_check(task, record)
@@ -112,6 +132,8 @@ def merge_readiness(
         outcome = review_outcome(runtime, task, record, result.attestation)
         if outcome is not None and outcome.kind == "rework":
             return "drift", None, rework_reason(outcome)
+        if outcome is not None and outcome.kind == "unanswered":
+            return "unanswered", None, outcome.facts()
         return "green", result, ""
     if result.status == "pending":
         return "pending", result, ""
@@ -364,6 +386,8 @@ def release_parked(
             return _block_release_drift(
                 runtime, task, record, records, payload, attempt_id, rework_reason(post_review)
             )
+        if post_review is not None and post_review.kind == "unanswered":
+            return reconcile_retry(task, attempt_id, post_review.facts(), step="assessment")
         blocked = gate_lifecycle.accept_green_gate(
             runtime,
             task,
@@ -459,6 +483,8 @@ def read_release_gate(
         ), None
     if kind == "drift":
         return _block_release_drift(runtime, task, record, records, payload, attempt_id, detail), None
+    if kind == "unanswered":
+        return reconcile_retry(task, attempt_id, detail, step="assessment"), None
     if kind != "green":
         summary = (
             f"the merge gate could not be read: {detail}" if kind == "failed"
@@ -565,6 +591,8 @@ def release_effect(
             return _block_release_drift(
                 runtime, task, record, records, payload, attempt_id, rework_reason(post_review)
             )
+        if post_review is not None and post_review.kind == "unanswered":
+            return reconcile_retry(task, attempt_id, post_review.facts(), step=step)
     if has_candidate(task):
         try:
             # Its runtime fence, delivery, refresh and landed-commit read are each their own stage.

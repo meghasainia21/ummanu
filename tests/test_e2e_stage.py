@@ -36,6 +36,7 @@ from ummanu.board.e2e_record import e2e_state
 from ummanu.board.owner_events import OwnerEventStore
 from ummanu.board.wait_card import wait_spec, wait_state
 from ummanu.dispatch import e2e_stage
+from ummanu.dispatch.gate_receipt import ReconcileRefusal
 from ummanu.tasks import TaskWriter
 
 
@@ -205,6 +206,29 @@ class E2eStageTests(E2eStageFixture, unittest.TestCase):
         self.assertEqual(self.card()["state"], "ci")
         self.assertEqual(self.host.completed, [])
         self.assertEqual([dispatch["inputs"]["sha"] for dispatch in self.host.dispatches], [SHA, SECOND_SHA])
+        self.assertEqual(self.card()["e2e"]["runs_dispatched"], 2)
+
+    def test_a_git_step_without_an_answer_dispatches_nothing_and_asks_again_next_tick(self) -> None:
+        self.arrange(review="skipped", observed=False)
+        self._run_worker_to_validate()
+        self.assertEqual(self.tick()["action"], "e2e-waiting")
+        self.conclude("success")
+        self.host.move_on_gate = [SECOND_SHA]
+        refusal = self.host.refusal
+        self.host.refusal = ReconcileRefusal("git_error:review reconciliation merge replay", "exit 128: fatal")
+
+        held = self.tick()
+
+        self.assertEqual((held["status"], held["action"]), ("degraded", "e2e-reconciliation-retry"), held)
+        self.assertIn("`git_error:review reconciliation merge replay`", held["reason"])
+        self.assertEqual(self.card()["state"], "ci")
+        self.assertEqual([dispatch["inputs"]["sha"] for dispatch in self.host.dispatches], [SHA])
+        self.assertEqual(self.card()["e2e"]["runs_dispatched"], 1)
+
+        self.host.refusal = refusal
+        again = self.tick()
+
+        self.assertEqual((again["action"], again["sha"]), ("e2e-waiting", SECOND_SHA), again)
         self.assertEqual(self.card()["e2e"]["runs_dispatched"], 2)
 
     def test_the_release_audit_carries_a_green_run_across_a_base_only_move(self) -> None:

@@ -9,7 +9,7 @@ from pathlib import Path
 from tests.dispatcher_fixtures import DispatcherRuntimeFixture
 from tests.fakes.dispatcher import FakeCatalog, FakeHost
 from ummanu.dispatch.gate import GateResult
-from ummanu.dispatch.gate_receipt import mint_gate_receipt
+from ummanu.dispatch.gate_receipt import ReconcileRefusal, mint_gate_receipt
 from ummanu.dispatch.runtime import DispatcherRuntime
 from ummanu.dispatch.state import attempt_request_id
 
@@ -111,7 +111,7 @@ class TwoCardHost(FakeHost):
     def reconcile_reviewed_base_move(self, task, record, reviewed_commit, current_commit):
         self.calls.append("reconcile_reviewed_base_move")
         if reviewed_commit != record.review_commit or current_commit not in self.base_only[task["ref"]]:
-            return None
+            return ReconcileRefusal("paths_changed:1", "1 of the 2 reviewed paths differ between the reviewed SHA and HEAD")
         return {"reviewed_sha": reviewed_commit, "head_sha": current_commit, "base_sha": self.base, "reviewed_paths": 2}
 
     def complete_green(self, task, record) -> None:
