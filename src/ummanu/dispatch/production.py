@@ -74,6 +74,7 @@ from ummanu.dispatch.tick_telemetry import (
 from ummanu.dispatch.types import STOPPED_BY_RECONCILIATION, HostError
 from ummanu.dispatch.wait_cards import pending_wait_blockers
 from ummanu.infra.checkpoint_run import load_checkpoint_state
+from ummanu.infra.host_space_policy import workspaces_admission_refusal
 from ummanu.kernel.capacity_policy import code_slot_wait
 from ummanu.kernel.errors import TaskError
 from ummanu.runtime.head.handoff import (
@@ -1559,6 +1560,9 @@ def _production_claim_ready(
             if sprint.get("status") != "open":
                 skipped.append({"ref": task["ref"], "reason": "linked sprint is stopped or closed"})
                 continue
+        if task.get("type") == "code" and (refusal := workspaces_admission_refusal(runtime.data_dir)):
+            skipped.append({"ref": task["ref"], "reason": refusal})
+            continue
         if task.get("type") == "code" and project:
             code_cap = runtime.catalog.code_concurrency(project)
             holders = active_code.get(project, [])

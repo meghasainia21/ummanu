@@ -55,6 +55,7 @@ from ummanu.dispatch.runtime import DispatcherRuntime
 from ummanu.dispatch.state import new_attempt_id
 from ummanu.dispatch.types import HostError
 from ummanu.dispatch.wait_cards import advance_wait_card, delivery_request_id, pending_wait_blockers
+from ummanu.infra.host_space_policy import ROOT_FREE_MIN_BYTES
 from ummanu.kernel.capacity_policy import DEFAULT_CODE_CONCURRENCY
 from ummanu.po import store as po_store
 from ummanu.po.client import ServiceUnavailable
@@ -1422,10 +1423,14 @@ class DependentsTests(DispatcherCase):
 
         runtime = SimpleNamespace(
             reader=board,
+            data_dir=Path("data"),
             sprints=SimpleNamespace(show=lambda ref, **_: {"ref": ref, "status": "open"}),
             catalog=SimpleNamespace(code_concurrency=lambda project: DEFAULT_CODE_CONCURRENCY),
         )
-        with mock.patch("ummanu.dispatch.production.claim_ready_task", side_effect=claim):
+        with (
+            mock.patch("ummanu.dispatch.production.claim_ready_task", side_effect=claim),
+            mock.patch("ummanu.status.disk_free_bytes", return_value=ROOT_FREE_MIN_BYTES),
+        ):
             outcome = _production_claim_ready(runtime, {}, {})
         return outcome, claimed
 
