@@ -918,6 +918,16 @@ existing ancestor). Below 10 GiB it reports `root_disk_low` with `free_bytes` an
 unavailable. The threshold and the seven-day build-cache age are defined once in
 `ummanu.infra.host_space_policy`. Offline doctor skips the host probe; dry-run remains read-only.
 
+The same 10 GiB threshold admits work on the filesystem containing `DATA_DIR/workspaces`. Below it,
+or when the probe fails, the dispatcher claims no Ready `code` card: each stays in Ready with a
+`skipped_ready` reason naming the free space and the threshold in whole GiB (`workspaces filesystem
+has 9 GiB free, below the 10 GiB admission minimum`) or `free space on the workspaces filesystem is
+unknown`, visible in `sprint status` under `work.ready_skips` and, after a long streak, as a card
+comment. Other card types are claimed as usual. Under the same condition `ummanu checkpoint-run` does
+no checkpoint work, prints `{"status": "refused", "step": "checkpoint-run", "reason": ...}` with the
+same reason, and exits 1, so `journalctl -u ummanu-checkpoint` shows the refusal and the unit fails.
+Both resume on their own once space is freed.
+
 The `recovery` object is shared with doctor:
 
 - `resources` lists every resource in the installed head registry. `source` separates a fresh

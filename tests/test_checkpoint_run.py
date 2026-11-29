@@ -36,6 +36,7 @@ from ummanu.host import (
 )
 from ummanu.host_apply import ApplyInputs, apply_host
 from ummanu.infra import checkpoint_run
+from ummanu.infra.host_space_policy import ROOT_FREE_MIN_BYTES
 from ummanu.po import attachments as po_attachments, recovery_admission
 from ummanu.po.attachments import AttachmentInventory
 from ummanu.po.queue import PoQueue, QueueCapture
@@ -157,6 +158,28 @@ class CheckpointRunTests(unittest.TestCase):
                 process.terminate()
                 process.join(5)
         self.assertEqual(process.exitcode, 0)
+
+    def test_cli_refuses_without_checkpoint_work_when_workspace_space_is_short_or_unknown(self):
+        for free, reason in (
+            (ROOT_FREE_MIN_BYTES - 1, "workspaces filesystem has 9 GiB free, below the 10 GiB admission minimum"),
+            (None, "free space on the workspaces filesystem is unknown"),
+        ):
+            with self.subTest(free=free):
+                output = io.StringIO()
+                with (
+                    mock.patch("ummanu.dispatch.bootstrap.runtime_from_args", return_value=self.runtime),
+                    mock.patch("ummanu.status.disk_free_bytes", return_value=free) as probe,
+                    contextlib.redirect_stdout(output),
+                ):
+                    self.assertEqual(cli.main(["checkpoint-run", "--instance", str(self.root)]), 1)
+                self.assertEqual(
+                    json.loads(output.getvalue()),
+                    {"status": "refused", "step": "checkpoint-run", "reason": reason},
+                )
+                probe.assert_called_once_with(self.root / "workspaces")
+        self.writer.write.assert_not_called()
+        self.assertEqual(self.pusher.method_calls, [])
+        self.assertEqual(list(self.dispatcher.iterdir()), [])
 
     def test_concurrent_runs_make_one_cut_and_one_skipped_result(self):
         parent, child = multiprocessing.get_context("fork").Pipe()

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ummanu._fsutil import try_file_lock, write_json
+from ummanu.infra.host_space_policy import workspaces_admission_refusal
 
 CHECKPOINT_INTERVAL_SECONDS = 5 * 60
 
@@ -36,7 +37,9 @@ def load_checkpoint_state(data_dir: Path) -> dict[str, Any]:
 
 
 def run_checkpoint(runtime: Any) -> dict[str, Any]:
-    """Run regardless of pause mode, without the tick or cleanup lock."""
+    """Run regardless of pause mode, without the tick or cleanup lock; refuse while space is short."""
+    if refusal := workspaces_admission_refusal(runtime.data_dir):
+        return {"status": "refused", "step": "checkpoint-run", "reason": refusal}
     root = Path(runtime.data_dir) / "dispatcher"
     with try_file_lock(root / "checkpoint.lock") as acquired:
         if not acquired:

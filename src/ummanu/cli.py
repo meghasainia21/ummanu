@@ -2375,7 +2375,7 @@ def run_checkpoint_command(args: argparse.Namespace) -> int:
         print(json.dumps({"status": "failed", "step": "checkpoint-run", "reason": str(exc)}, sort_keys=True))
         return 1
     print(json.dumps(result, sort_keys=True))
-    return 1 if result["status"] == "failed" else 0
+    return 1 if result["status"] in {"failed", "refused"} else 0
 
 
 def run_instance_maintenance(args: argparse.Namespace) -> int:

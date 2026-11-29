@@ -22,6 +22,7 @@ from ummanu.dispatch.review_packet import ReviewEvidence, render_review_evidence
 from ummanu.dispatch.runtime import DispatcherRuntime
 from ummanu.dispatch.state import DispatcherRecord, attempt_request_id, is_claim_skip
 from ummanu.dispatch.watchdog import wait_cycle_token
+from ummanu.infra.host_space_policy import ROOT_FREE_MIN_BYTES
 from ummanu.projects.contract import ContractVerdict, ModuleContract
 from ummanu.tasks import TaskError
 
@@ -641,7 +642,9 @@ class ClaimBoundaryTests(unittest.TestCase):
             mock.patch.object(production, "_production_tasks", side_effect=tasks),
             mock.patch.object(production, "pending_wait_blockers", return_value=[]),
             mock.patch.object(claim, "launch_worker_after_claim", return_value={"status": "ok"}) as launch,
+            mock.patch("ummanu.status.disk_free_bytes", return_value=ROOT_FREE_MIN_BYTES),
         ):
+            self.runtime.data_dir = Path("data")
             production._production_claim_ready(self.runtime, self.records, self.payload)
         self.runtime.audit.events.assert_called_once_with("sample-1")
         self.runtime.audit.committed_event.assert_not_called()
