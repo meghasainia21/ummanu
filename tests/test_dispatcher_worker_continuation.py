@@ -216,7 +216,7 @@ class WorkerContinuationBoundaryTests(unittest.TestCase):
                         mock.patch.object(
                             continuation_module,
                             "_bring_up_worker_head",
-                            return_value=(SimpleNamespace(run={}), None),
+                            return_value=(SimpleNamespace(run={}, base_sync={}), None),
                         ),
                     ):
                         result = self.restart()
