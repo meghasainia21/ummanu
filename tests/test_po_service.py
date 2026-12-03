@@ -68,6 +68,7 @@ from ummanu.po import (
     store as po_store,
 )
 from ummanu.po.client import PoServiceClient, ServiceUnavailable
+from ummanu.po.models import successor_choice
 from ummanu.po.queue import PoQueue, QueueError, queue_dir
 from ummanu.po.runner import (
     RERUN_INTERRUPTED_REASON,
@@ -2299,6 +2300,28 @@ class SprintSessionTests(ServiceFixture):
         self.settled(session.session_id, 1)
         self.assertEqual(sprints.records["sprint:1"].po_session, session.session_id)
 
+    def test_a_closed_session_on_a_model_taken_off_the_list_is_replaced_on_an_offered_one(self) -> None:
+        # The installation dropped `fable` from po.models; its closed session must not bring it back.
+        sprints = FakeSprints({})
+        service = self.resolver(sprints)
+        self.store().claim_session(
+            session_id="dropped",
+            cli="claude",
+            model="fable",
+            cwd=str(self.data / "po"),
+            cli_session_id=None,
+            effort="high",
+        )
+        service.close_session(session_id="dropped", actor="owner")
+        sprints.records["sprint:1"] = SprintRecord("sprint:1", "open", "dropped")
+
+        answer = service.sprint_session(sprint_ref="sprint:1", request_id="r-1")
+
+        session = self.store().session(answer["session_id"])
+        self.assertEqual((session.cli, session.model, session.effort), ("claude", "opus", "high"))
+        self.settled(session.session_id, 1)
+        self.assertEqual(sprints.records["sprint:1"].po_session, session.session_id)
+
     def test_a_sprint_session_with_no_offered_effort_is_refused_and_opens_nothing(self) -> None:
         sprints = FakeSprints({"sprint:1": None})
         service = self.resolver(sprints, efforts={"claude": (), "codex": ("high",)})
@@ -2796,6 +2819,35 @@ class ProviderFallbackTests(ServiceFixture):
         self.assertEqual(self.settled(session_id, 1).state, po_store.FAILED)
         self.assertEqual(self.store().session(session_id).cli, "claude")
         self.assertEqual(self.health(), {})
+
+
+SUCCESSOR_MODELS = {"claude": ("claude-opus-5-5",), "codex": ("gpt-6-astra", "gpt-6-sol")}
+SUCCESSOR_EFFORTS = {"claude": ("high", "low"), "codex": ("medium", "high")}
+
+
+class SuccessorChoiceTest(unittest.TestCase):
+    """`successor_choice`: the CLI, model and effort a successor PO session opens with."""
+
+    def choice(self, previous, models=SUCCESSOR_MODELS):
+        return successor_choice(previous, models, SUCCESSOR_EFFORTS)
+
+    def test_an_offered_model_and_effort_are_kept(self) -> None:
+        self.assertEqual(self.choice(("codex", "gpt-6-sol", "high")), ("codex", "gpt-6-sol", "high"))
+
+    def test_a_model_taken_off_the_list_gives_way_to_the_first_offered_for_its_cli(self) -> None:
+        self.assertEqual(self.choice(("claude", "fable", "high")), ("claude", "claude-opus-5-5", "high"))
+        self.assertEqual(self.choice(("codex", "gpt-5.6-terra", "high")), ("codex", "gpt-6-astra", "high"))
+
+    def test_a_cli_with_no_model_left_gives_way_to_the_form_default(self) -> None:
+        models = {"claude": (), "codex": ("gpt-6-astra",)}
+        self.assertEqual(self.choice(("claude", "fable", "low"), models), ("codex", "gpt-6-astra", "medium"))
+
+    def test_no_model_anywhere_is_none(self) -> None:
+        self.assertIsNone(self.choice(("claude", "fable", "high"), {"claude": (), "codex": ()}))
+
+    def test_no_previous_session_takes_the_form_default(self) -> None:
+        self.assertEqual(self.choice(None), ("claude", "claude-opus-5-5", "high"))
+
 
 
 if __name__ == "__main__":
