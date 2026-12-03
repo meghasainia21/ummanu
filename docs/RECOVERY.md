@@ -555,9 +555,12 @@ On remote divergence (remote commits not present locally) the push stops and `st
 ## Secrets
 
 The host `runtime.env` is mode `0600`, outside the export allowlist and the checkpoint, and may hold materialised
-installation secrets. `board-store.env` is local connection material that bootstrap generates,
-not restored from the secret store. Forge access and interactive head logins stay in the operator's password manager; the product
+installation secrets. Forge access and interactive head logins stay in the operator's password manager; the product
 never copies them to the host.
+
+A secret goes into the store if and only if it cannot be reissued automatically on restore. Material
+that bootstrap or restore issues itself, such as the board connection material `board-store.env`
+that bootstrap generates, stays derived runtime configuration and is not stored.
 
 The secret store (`ummanu/secret_store.py`, `secrets/` in the live root) is recoverable canon,
 exported in every cut and pushed with it:
@@ -595,7 +598,9 @@ token and webhook formats are a second fail-closed scan layer.
 The HTTPS `github.com` checkpoint remote and the dispatcher's registered-project GitHub HTTPS
 operations use one managed credential, the encrypted `github.checkpoint-token` set by
 `secret checkpoint-github set --stdin` (or `--file`). Setup, rotation, doctor rows and card preflight
-are in [Operations](OPERATIONS.md#checkpoint-and-project-github-access). For recovery:
+are in [Operations](OPERATIONS.md#checkpoint-and-project-github-access). The credential has no file
+materialisation target: managed Git operations read it from the store, and no `.git-credentials` file
+is written (an ambient one is not readiness, see the same Operations section). For recovery:
 
 - A clean host cannot read the encrypted store before cloning it. Supply one external bootstrap
   credential with `--bootstrap-credential-file TOKEN_FILE` (mode `0600`, owned by the `sudo` caller or
