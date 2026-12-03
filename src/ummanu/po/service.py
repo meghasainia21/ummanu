@@ -34,6 +34,7 @@ from ummanu.board.production_rights import (
     rights_line,
     rights_note,
 )
+from ummanu.head_health import HeadReadiness, until_text
 from ummanu.po.attachments import AttachmentRefused, attachment_path
 from ummanu.po.client import (
     LOCK_NAME,
@@ -65,7 +66,7 @@ from ummanu.po.queue import (
     QueueError,
 )
 from ummanu.po.recovery_admission import PoRecoveryAdmission, RecoveryAdmissionError
-from ummanu.po.runner import PoRunner, RunnerError
+from ummanu.po.runner import ACCOUNT_FAILURE_KINDS, PoRunner, RunnerError, TurnMove
 from ummanu.po.sprints import (
     BoardSprintSessions,
     SprintRecord,
@@ -94,13 +95,10 @@ from ummanu.po.store import (
 )
 from ummanu.runtime.cli_composition import add_command_parser
 from ummanu.runtime.paths import add_instance_argument, instance_file
-from ummanu.runtime.provider_errors import KIND_AUTH, KIND_PLAN, KIND_QUOTA, ProviderError
 
 # How often the service looks at its queue, its restart marker and a recovery that did not run yet,
 # besides being woken by a submit or a settled turn.
 TICK_SECONDS = 1.0
-# Provider refusals of the account itself: a session moved for one of these needs the owner.
-ACCOUNT_FAILURE_KINDS = frozenset({KIND_AUTH, KIND_PLAN, KIND_QUOTA})
 # The longest wait between two recovery passes while a `running` row has no process here.
 RECOVERY_MAX_DELAY_SECONDS = 30.0
 # The longest `sun_path` Linux takes, with its terminating NUL.
@@ -152,7 +150,8 @@ class PoService:
         self.queue = queue or PoQueue(self.data_dir)
         self.marker = restart_marker_path(self.data_dir)
         runner.on_settled = self._settled
-        runner.on_fallback = self._turn_moved
+        runner.on_move = self._turn_moved
+        runner.on_no_account = self._no_account
         if runner.fallback_choice is None:
             runner.fallback_choice = self.fallback_choice
         self._lock = threading.RLock()
@@ -276,22 +275,56 @@ class PoService:
             return cli, listed[0], effort
         return None
 
-    def _turn_moved(self, picked: Session, running: Session, seq: int, failure: ProviderError) -> None:
-        """A turn moved to the other CLI family: one event per session and turn on `po-session:<id>`.
+    def _turn_moved(self, move: TurnMove) -> None:
+        """One event on `po-session:<id>` per turn moved to the other CLI family, and per account move
+        off one red hold of a resource.
 
-        An auth, plan or quota refusal needs the owner (`po_session_moved_account`); any other is a notice.
+        A move to another account of the same CLI, or across after an auth, plan or quota refusal, needs
+        the owner (`po_session_moved_account`); any other is a notice.
         """
-        kind = (
-            owner_events.PO_SESSION_MOVED_ACCOUNT
-            if failure.kind in ACCOUNT_FAILURE_KINDS
-            else owner_events.PO_SESSION_MOVED
+        picked, running, seq = move.picked, move.running, move.seq
+        conversation = (
+            "it starts a new conversation given the session's recent messages" if move.fresh
+            else "the conversation continues"
+        )
+        if picked.cli == running.cli:
+            kind = owner_events.PO_SESSION_MOVED_ACCOUNT
+            until = f" until {until_text(move.until)}" if move.until else ""
+            text = (
+                f"PO session {picked.session_id} turn {seq}: {running.cli}/{running.model} moved from account "
+                f"{move.left} to {move.joined}; {move.left} {move.why}{until}; {conversation}"
+            )
+            key = f"{kind}:{picked.session_id}:{move.left}:{move.joined}:{int(move.until)}"
+        else:
+            assert move.failure is not None
+            kind = (
+                owner_events.PO_SESSION_MOVED_ACCOUNT
+                if move.failure.kind in ACCOUNT_FAILURE_KINDS
+                else owner_events.PO_SESSION_MOVED
+            )
+            text = (
+                f"PO session {picked.session_id} turn {seq}: picked {picked.cli}/{picked.model}, now running "
+                f"{running.cli}/{running.model} on {move.joined}; {picked.cli} refused it on {move.left} "
+                f"({move.failure.kind}): {move.failure.summary}; {conversation}"
+            )
+            key = f"{kind}:{picked.session_id}:{seq}"
+        owner_events.record(
+            kind, owner_events.po_session_subject(picked.session_id), text, key, to=self.owner_events
+        )
+
+    def _no_account(self, session: Session, seq: int, held: dict[str, HeadReadiness]) -> None:
+        """One `po_session_moved_account` per set of red PO accounts and their reset times."""
+        kind = owner_events.PO_SESSION_MOVED_ACCOUNT
+        named = ", ".join(
+            f"{resource} {verdict.status} until {until_text(verdict.until)}" for resource, verdict in held.items()
         )
         owner_events.record(
             kind,
-            owner_events.po_session_subject(picked.session_id),
-            f"PO session {picked.session_id} turn {seq}: picked {picked.cli}/{picked.model}, now running "
-            f"{running.cli}/{running.model}; {picked.cli} refused it ({failure.kind}): {failure.summary}",
-            f"{kind}:{picked.session_id}:{seq}",
+            owner_events.po_session_subject(session.session_id),
+            f"PO session {session.session_id} turn {seq} failed: no PO account is ready: {named}",
+            f"{kind}:no-account:" + ",".join(
+                f"{resource}@{int(verdict.until)}" for resource, verdict in sorted(held.items())
+            ),
             to=self.owner_events,
         )
 

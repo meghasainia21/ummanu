@@ -16,7 +16,7 @@ from tests.po_fake_store import FakeBoard, FakePoStore
 from ummanu.dispatch.host import CommandHostRuntime, HostError
 from ummanu.dispatch.launch import merge_launch_head_run
 from ummanu.po import store as po_store
-from ummanu.po.runner import PoRunner
+from ummanu.po.runner import PoAccount, PoRunner
 from ummanu.runtime.head.command import HeadCommand
 from ummanu.runtime.head.identity import head_process_status, publish_heartbeat
 from ummanu.runtime.head.local_pty import protocol
@@ -554,7 +554,7 @@ class PoTerminalOwnershipTests(unittest.TestCase):
             self.runner.stop_turn("session", 1)
         self.assertEqual(self.state(), po_store.RUNNING)
         self.assertEqual(self.runner._pending_outcome("session", 1)["state"], po_store.INTERRUPTED)
-        self.runner._wait(self.session, 1, SimpleNamespace(wait=lambda: 0), [], self.files)
+        self.runner._wait(self.session, 1, SimpleNamespace(wait=lambda: 0), [], self.files, PoAccount("claude-sub"))
         self.assertEqual(self.state(), po_store.INTERRUPTED)
         self.assertEqual(self.answers(), [])
         self.assertEqual(self.settled, [("session", 1)])
@@ -573,7 +573,7 @@ class PoTerminalOwnershipTests(unittest.TestCase):
         with self.refuse():
             with self.assertRaises(MemoryScopeError):
                 self.runner.stop_turn("session", 1)
-            self.runner._wait(self.session, 1, SimpleNamespace(wait=lambda: 0), [], self.files)
+            self.runner._wait(self.session, 1, SimpleNamespace(wait=lambda: 0), [], self.files, PoAccount("claude-sub"))
         self.assertEqual(self.state(), po_store.RUNNING)
         self.assertEqual(self.settled, [("session", 1)])  # waiter exit wakes bounded service recovery
         self.assertEqual(self.answers(), [])

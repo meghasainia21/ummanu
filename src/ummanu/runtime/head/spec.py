@@ -16,6 +16,7 @@ from .command import (
     CODEX_TUI_MODE,
     PROMPT_AFTER_START_ADAPTERS,
     HeadCommandError,
+    claude_settings_path,
     validate_launch_shape,
 )
 from .memory import DEFAULT_MEMORY_LIMIT_MIB
@@ -62,6 +63,8 @@ class HeadSpec:
     runtime: str = RECORD_RUNTIME_WHEN_ABSENT
     # Hand-built legacy/test specs have none; registry specs always do.
     memory_limit_mib: int | None = None
+    # The claude profile's account settings file (`claude --settings`), or None for the user's login.
+    claude_settings: str | None = None
 
     @property
     def prompt_after_start(self) -> bool:
@@ -94,6 +97,7 @@ class HeadSpec:
             fallback=tuple(str(fb) for fb in fallback) if isinstance(fallback, list) else (),
             runtime=str(profile.get("runtime", DEFAULT_HEAD_RUNTIME)),
             memory_limit_mib=int(profile.get("memory_limit_mib", DEFAULT_MEMORY_LIMIT_MIB)),
+            claude_settings=claude_settings_path(profile, profile_id),
         )
 
 

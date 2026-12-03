@@ -310,7 +310,10 @@ non-`claude` profile that sets it is refused when the registry loads.
 Give such a profile its own resource whose probe passes the same file with `--claude-settings`: the
 resource then turns red on that account's own limit, and the other account's resource is unaffected.
 Route work onto it by pinning the profile on a sprint (`sprint create --observer/--worker/--reviewer`)
-or a card; role defaults keep their profiles. Check a file before routing to it:
+or a card; role defaults keep their profiles. PO turns use such an account without pinning: a claude turn
+runs on the first claude account not held red (the CLI's first resource, then each resource a profile
+reaches through `claude_settings`) and a turn refused for its account moves to the next ready one before
+the other CLI. Check a file before routing to it:
 `claude --settings FILE -p --model haiku "Reply only PONG" </dev/null`.
 
 ### Confining a profile's heads (`sandbox`)
@@ -1031,7 +1034,7 @@ What each kind means:
 | `sprint_closed` | notice | a sprint was closed | read its closeout on the sprint page |
 | `sprint_stopped` | notice | a sprint's budget reached the hard limit and it was stopped | decide whether to reopen it |
 | `sprint_stalled` | stalled | an open sprint's cards and decisions have not moved for 30 minutes; the text names its open cards and their states, Blocked cards, ready-skip reasons and the observer's record | look at the sprint and its observer; it is marked read when the sprint moves again or leaves open |
-| `po_session_moved_account` | needs the owner | a PO session's provider refused its account (auth, plan or quota) and the session moved to the other CLI; the text names the picked and running heads and the turn | fix the login or the subscription; the session stays on the other CLI |
+| `po_session_moved_account` | needs the owner | a PO turn left an account: it moved to another account of its CLI (the text names both resources, the hold's end and whether the conversation continued), or to the other CLI after an auth, plan or quota refusal (the text names the picked and running heads); or a refused turn failed because no PO account is ready (the text names every account and its reset time) | fix the login or the subscription; a session moved to the other CLI stays there |
 | `po_session_moved` | notice | a PO session moved to the other CLI after any other provider refusal | read the session on `/po` |
 | `provider_red` | notice | doctor found a provider's key expired or its login missing | renew the login or the plan |
 
