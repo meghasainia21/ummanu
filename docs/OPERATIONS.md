@@ -957,9 +957,10 @@ The `recovery` object is shared with doctor:
   reports `equal`, `differs` or `unreadable`; without a usable key `comparison` and the value read
   `locked`. Status matches names only (`not-compared`). No value or digest is ever printed, and no
   recovery phrase is read. `materialization_error` names a catalog the rows could not be built from.
-- `credential_files` lists the presence, never the content, of the OpenRouter probe's env file
-  (`UMMANU_OPENROUTER_ENV_FILE`, else `~/.hermes/.env`) and of every catalog `file` target, with
-  `expected_by`.
+- `credential_files` lists the presence, never the content, of every catalog `file` target and of
+  the file a resource probe reads its key from, with `expected_by`. A resource whose probe runs the
+  builtin `--resource openrouter` probe names that file (`UMMANU_OPENROUTER_ENV_FILE`, else
+  `~/.hermes/.env`) as its `probe_credential_file`; an installation with no such probe expects none.
 - `paths`, `catalog_envelope_divergences` and `bypasses` are metadata-only. An ambient
   `~/.git-credentials` is a `manual-only` bypass row and never an expected credential file. Every
   unsupported row carries `supported_next_action`.

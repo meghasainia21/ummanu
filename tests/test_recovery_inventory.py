@@ -411,6 +411,28 @@ class RecoveryInventoryTests(unittest.TestCase):
         self.assertNotIn("transport", text)
         self.assertFalse([row for row in snapshot["bypasses"] if row.get("entry") in LEGACY_SECRET_IDS])
 
+    def test_only_a_probe_that_reads_the_openrouter_file_expects_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            instance, report = self.fixture(root)
+            with mock.patch.dict(os.environ, {"HOME": str(root / "home")}):
+                without = collect_recovery_inventory(report, inspect_live=False, checkpoint={})
+                write_installed_pair(
+                    instance,
+                    REGISTRY.replace(
+                        "resources:\n",
+                        "resources:\n  openrouter:\n    account: pooled\n"
+                        "    probe: python3 -P -m ummanu.runtime.resource_probe --resource openrouter\n",
+                    ),
+                )
+                expected = collect_recovery_inventory(report, inspect_live=False, checkpoint={})
+
+        self.assertEqual(without["credential_files"], [])
+        self.assertEqual(
+            [(row["path"], row["expected_by"], row["state"]) for row in expected["credential_files"]],
+            [(str(root / "home" / ".hermes" / ".env"), ["probe:openrouter"], "missing")],
+        )
+
     def test_repeated_inventory_does_not_change_repository_or_dispatcher_cache(self) -> None:
         now = time.time()
         recorded = {"used": {"status": "ready", "reason": "cached", "checked_at": now}}
@@ -439,7 +461,12 @@ class RecoveryInventoryTests(unittest.TestCase):
         self.assertEqual(before_status, after_status)
 
 
-RESTORE_REGISTRY = """resources:
+OPENROUTER_PROBE = "python3 -P -m ummanu.runtime.resource_probe --resource openrouter"
+
+RESTORE_REGISTRY = f"""resources:
+  openrouter:
+    account: pooled
+    probe: {OPENROUTER_PROBE}
   claude-sub:
     account: primary
     probe: 'true'
@@ -478,6 +505,7 @@ class PostRestoreDoctorTests(unittest.TestCase):
                            "checked_at": now, "until": now + 3600},
             "openai-sub": {"status": "unauthenticated" if health == "red" else "ready", "reason": "fixture",
                            "checked_at": now, "until": now + 3600},
+            "openrouter": {"status": "ready", "reason": "fixture", "checked_at": now, "until": now + 3600},
         }
         cache = data / "dispatcher" / "resource_health.json"
         cache.parent.mkdir(parents=True)
@@ -607,7 +635,7 @@ class PostRestoreDoctorTests(unittest.TestCase):
         self.assertIn(f"  file {hermes}: missing", text)
         self.assertIn(f"  runtime-env {instance / 'runtime.env'}: ready", text)
         self.assertIn("    PROVIDER_TOKEN (secret provider.token): overwrite, value equal", text)
-        self.assertIn(f"  {hermes}: missing [expected by openrouter-probe, secret-catalog]", text)
+        self.assertIn(f"  {hermes}: missing [expected by probe:openrouter, secret-catalog]", text)
         self.assertNotIn(STORED_TOKEN, text)
 
 

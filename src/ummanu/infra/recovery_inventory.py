@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import stat
 import subprocess
 import time
@@ -69,7 +70,7 @@ def collect_recovery_inventory(
         "paths": paths,
         "materializations": materializations,
         "materialization_error": materialization_error,
-        "credential_files": _credential_file_rows(materializations),
+        "credential_files": _credential_file_rows(resources, materializations),
         "bypasses": bypasses,
         "catalog_envelope_divergences": catalog_divergences,
         "registry_error": registry_error,
@@ -116,6 +117,9 @@ def _resource_rows(report, *, inspect_live: bool, now: float) -> tuple[list[dict
                 "profiles": used_by,
                 "consumers": adapters,
                 "probe_configured": bool(probe),
+                "probe_credential_file": str(openrouter_env_file().expanduser())
+                if _runs_openrouter_probe(probe)
+                else None,
                 "state": readiness.status,
                 "observed_state": observed_state,
                 "reason": readiness.reason,
@@ -129,6 +133,18 @@ def _resource_rows(report, *, inspect_live: bool, now: float) -> tuple[list[dict
             }
         )
     return rows, None
+
+
+def _runs_openrouter_probe(probe: str) -> bool:
+    """Whether a probe command runs the builtin OpenRouter probe, the reader of the OpenRouter env file."""
+    try:
+        words = shlex.split(probe)
+    except ValueError:
+        return False
+    return any(
+        word == "--resource=openrouter" or (word == "--resource" and words[index + 1 : index + 2] == ["openrouter"])
+        for index, word in enumerate(words)
+    )
 
 
 def _resource_readiness(
@@ -715,9 +731,14 @@ def _runtime_env_target(instance_dir: Path) -> Path:
     return Path(override).expanduser() if override else instance_dir / "runtime.env"
 
 
-def _credential_file_rows(materializations: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Presence, never content, of the OpenRouter probe's env file and every catalog `file` target."""
-    expected: dict[Path, list[str]] = {openrouter_env_file().expanduser(): ["openrouter-probe"]}
+def _credential_file_rows(
+    resources: list[dict[str, Any]], materializations: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Presence, never content, of each file a resource probe reads and of every catalog `file` target."""
+    expected: dict[Path, list[str]] = {}
+    for row in resources:
+        if row["probe_credential_file"]:
+            expected.setdefault(Path(row["probe_credential_file"]), []).append(f"probe:{row['resource']}")
     for row in materializations:
         if row["target"] == MATERIALIZE_FILE:
             expected.setdefault(Path(row["path"]), []).append("secret-catalog")
@@ -736,7 +757,7 @@ def _credential_file_rows(materializations: list[dict[str, Any]]) -> list[dict[s
         elif "secret-catalog" in expected_by:
             action = "unlock the store and run `ummanu secret materialize --target file`"
         else:
-            action = "restore the OpenRouter env file, or catalog its key with `--materialize file`"
+            action = "restore the OpenRouter key file, or catalog its key with `--materialize file`"
         rows.append(
             {
                 "capability": "expected-credential-file",
