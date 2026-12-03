@@ -1064,6 +1064,7 @@ def collect_doctor_inspection(report, args: argparse.Namespace) -> DoctorInspect
         report,
         inspect_live=not args.offline,
         checkpoint=checkpoint_snapshot_value,
+        compare_values=True,
     )
     resource_probes = [
         HeadReadiness(
@@ -1352,6 +1353,9 @@ def _recovery_findings(recovery: dict[str, object]) -> list[dict[str, object]]:
         for row in recovery.get(section, []):
             if not isinstance(row, dict) or row.get("state") in {"supported", "ready"}:
                 continue
+            if section == "materializations" and row["target"] == "file" and not row["present"]:
+                # The expected-credential-file finding below names this missing file once.
+                continue
             findings.append(
                 {
                     "code": code,
@@ -1361,8 +1365,59 @@ def _recovery_findings(recovery: dict[str, object]) -> list[dict[str, object]]:
                     "supported_next_action": row.get("supported_next_action"),
                 }
             )
+    for row in recovery.get("materializations", []):
+        findings.extend(_materialization_divergences(row))
+    if recovery.get("materialization_error"):
+        findings.append({"code": "materialization", "message": recovery["materialization_error"]})
+    for row in recovery.get("credential_files", []):
+        if row["state"] == "present":
+            continue
+        findings.append(
+            {
+                "code": "credential_file",
+                "path": row["path"],
+                "state": row["state"],
+                "message": f"expected credential file {row['path']} is {row['state']} "
+                f"(expected by {', '.join(row['expected_by'])})",
+                "supported_next_action": row["supported_next_action"],
+            }
+        )
     for message in recovery.get("catalog_envelope_divergences", []):
         findings.append({"code": "secret_store_divergence", "message": str(message)})
+    return findings
+
+
+def _materialization_divergences(row: dict[str, Any]) -> list[dict[str, object]]:
+    """What `secret materialize` would lose in one live file: a dropped variable or a different value."""
+    path = row["path"]
+    if row["live"] == "unreadable":
+        return [
+            {
+                "code": "materialization_divergence",
+                "path": path,
+                "message": f"materialize would rewrite {path}, which cannot be read by variable: "
+                f"{row['live_reason']}",
+            }
+        ]
+    findings: list[dict[str, object]] = []
+    for variable in row["variables"]:
+        if variable["action"] == "drop":
+            change = "drop it"
+        elif variable["action"] == "overwrite" and variable["value"] == "differs":
+            change = "overwrite it with a different stored value"
+        else:
+            continue
+        findings.append(
+            {
+                "code": "materialization_divergence",
+                "path": path,
+                "variable": variable["variable"],
+                "secret_id": variable["secret_id"],
+                "action": variable["action"],
+                "message": f"{path}: {variable['variable']} (secret {variable['secret_id']}): "
+                f"materialize would {change}",
+            }
+        )
     return findings
 
 
@@ -1643,9 +1698,37 @@ def print_recovery_inventory(recovery: dict[str, object]) -> None:
                 f"[{transport}source={row['source']}, verification={row['verification_source']} at {verified}; "
                 f"capability={row['capability']}]"
             )
+    materializations = (
+        recovery.get("materializations") if isinstance(recovery.get("materializations"), list) else []
+    )
+    if materializations:
+        print("materialization targets: read-only")
+        for row in materializations:
+            live = f"live={row['live']}" + (f" ({row['live_reason']})" if row["live_reason"] else "")
+            print(
+                f"  {row['target']} {row['path']}: {row['state']} - {row['kind']}; {live}, "
+                f"values={row['comparison']}; next: {row['supported_next_action']}"
+            )
+            for variable in row["variables"]:
+                value = f", value {variable['value']}" if variable["value"] else ""
+                print(
+                    f"    {variable['variable']} (secret {variable['secret_id']}): "
+                    f"{variable['action']}{value}"
+                )
+    if recovery.get("materialization_error"):
+        print(f"materialization targets: {recovery['materialization_error']}")
+    credential_files = (
+        recovery.get("credential_files") if isinstance(recovery.get("credential_files"), list) else []
+    )
+    if credential_files:
+        print("expected credential files: presence only")
+        for row in credential_files:
+            print(
+                f"  {row['path']}: {row['state']} [expected by {', '.join(row['expected_by'])}]; "
+                f"next: {row['supported_next_action']}"
+            )
     for key, title in (
         ("paths", "recovery paths"),
-        ("materializations", "materialization targets"),
         ("bypasses", "recovery bypasses"),
     ):
         rows = recovery.get(key) if isinstance(recovery.get(key), list) else []

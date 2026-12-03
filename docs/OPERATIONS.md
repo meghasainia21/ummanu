@@ -948,11 +948,29 @@ The `recovery` object is shared with doctor:
   hosts `refused`. Consumer readiness does not borrow the last push outcome, and a locked store is
   `locked/unverifiable`. While any project uses an unmanaged HTTPS origin, doctor says to keep an
   ambient credential helper.
-- `paths`, `materializations`, `catalog_envelope_divergences` and `bypasses` are metadata-only; every
+- `materializations` has one row per target file of the secret catalog (`runtime-env` and each
+  `file` path): `path`, presence, `kind` and `mode`, and `variables`, one entry per variable that
+  `ummanu secret materialize` would `add`, `overwrite` or `drop` there, each with its `secret_id` (a
+  dropped variable takes the id of the catalog entry naming it, else the id `secret import` would
+  give it). `live` is `present`, `missing` or `unreadable` (`live_reason` says why; a file the env
+  parser refuses is unreadable). Doctor compares an overwritten value with the installation key and
+  reports `equal`, `differs` or `unreadable`; without a usable key `comparison` and the value read
+  `locked`. Status matches names only (`not-compared`). No value or digest is ever printed, and no
+  recovery phrase is read. `materialization_error` names a catalog the rows could not be built from.
+- `credential_files` lists the presence, never the content, of the OpenRouter probe's env file
+  (`UMMANU_OPENROUTER_ENV_FILE`, else `~/.hermes/.env`) and of every catalog `file` target, with
+  `expected_by`.
+- `paths`, `catalog_envelope_divergences` and `bypasses` are metadata-only. An ambient
+  `~/.git-credentials` is a `manual-only` bypass row and never an expected credential file. Every
   unsupported row carries `supported_next_action`.
 
 `doctor` raises secret-store findings when catalog and values diverge, when the key is missing or
-unusable with a non-empty catalog, or when the key is wider than `0600`.
+unusable with a non-empty catalog, or when the key is wider than `0600`. It raises
+`materialization_divergence`, naming the path, variable and secret id, for every variable
+materialize would drop or overwrite with a different value, and once for a live target file it
+cannot read by variable. It raises `credential_file` for each missing or unverifiable expected
+credential file; a missing `file` target raises that finding only, not a `materialization` one.
+Text doctor prints each materialization row with its target, path and variables.
 
 With the production dispatcher enabled, the observer-root repository under the data directory belongs
 to the installation. It is created on the first observer launch, so its absence on a fresh
