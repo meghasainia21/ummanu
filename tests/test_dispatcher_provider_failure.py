@@ -14,9 +14,15 @@ from typing import Any
 from unittest import mock
 
 from tests.dispatcher_fixtures import DispatcherRuntimeFixture, settle_stopped_reviewers
+from tests.login_screen_fixtures import hold_on_login_screen
+from tests.owner_event_fakes import FakeOwnerEvents
+from ummanu.board import owner_events
 from ummanu.board.head_changes import HEAD_CHANGED_KIND, head_changes
 from ummanu.dispatch.production import _budget_event_type
-from ummanu.dispatch.provider_failure import PROVIDER_UNAVAILABLE_READY_ACTION
+from ummanu.dispatch.provider_failure import (
+    PROVIDER_UNAVAILABLE_READY_ACTION,
+    provider_failure_for_persisted_run,
+)
 from ummanu.dispatch.state import DispatcherRecord, attempt_request_id
 from ummanu.dispatch.types import STOPPED_BY_PROVIDER_FAILURE, HostError
 from ummanu.head_health import resource_health_path, until_text
@@ -404,6 +410,40 @@ class ProviderFailureFallbackTests(DispatcherRuntimeFixture, unittest.TestCase):
         self.assertEqual(self._record().head, "codex")
         self.assertEqual(self._resource_health()["claude-sub"]["status"], "unauthenticated")
         self.assertNotEqual(self.reader.show(REF)["state"], "blocked")
+
+    def test_a_claude_worker_held_on_its_login_screen_fails_over_and_tells_the_owner_once(self) -> None:
+        self.catalog.profiles["claude-opus"]["fallback"] = ["codex"]
+        events = FakeOwnerEvents()
+        self.board.owner_events = events
+        self.start_dispatcher()
+        self.board.save_metadata(12, head="claude-opus")
+        self.tick()
+        record = self._record()
+        self.assertEqual(record.head, "claude-opus")
+        refused_run = str(record.worker_head_run["run_id"])
+        root = self.data_dir / "heads"
+        hold_on_login_screen(self, root, refused_run)
+        # The real reader over the run's journal and screen: no transcript, no turn, a login refusal.
+        self.host.provider_failure = lambda _task, record, kind: provider_failure_for_persisted_run(
+            record.review_head_run if kind == "review" else record.worker_head_run, local_pty_root=root
+        )
+
+        fell_back = self.tick()
+
+        self.assertEqual(fell_back["action"], "worker-provider-fallback")
+        self.assertEqual((fell_back["resource"], fell_back["switched_to"]), ("claude-sub", "codex"))
+        self.assertIn("Login expired", fell_back["error"])
+        record = self._record()
+        self.assertEqual(record.head, "codex")
+        self.assertNotEqual(record.worker_head_run["run_id"], refused_run)
+        self.assertEqual((record.worker_respawns, record.report_generation), (0, 1))
+        self.assertEqual(self._budget_types(), [])
+        self.assertEqual(self._resource_health()["claude-sub"]["status"], "unauthenticated")
+        self.runtime.head_health.record("claude-sub", "unauthenticated", "the same login, found again")
+        notices = events.of_kind(owner_events.PROVIDER_RED)
+        self.assertEqual(
+            [notice.dedup_key.rsplit(":", 1)[0] for notice in notices], ["provider_red:claude-sub:unauthenticated"]
+        )
 
     def test_claude_reviewer_auth_error_falls_back_to_the_codex_chain_head(self) -> None:
         self.catalog.role_defaults["reviewer"] = "claude-default"

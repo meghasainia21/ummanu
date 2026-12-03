@@ -547,6 +547,11 @@ def _reconcile_open_sprint(
             }
         if event["pending"]:
             return _wake_for_event(runtime, payload, observers, ref, record, event)
+        # A first launch carries no batch, so a head refused from its start (held on its login
+        # screen) is never woken; it is replaced here with nothing pending.
+        refused = _observer_provider_failure(runtime, record)
+        if refused is not None:
+            return _replace_observer_for_provider_failure(runtime, payload, observers, ref, record, None, refused)
         work = _observer_work_state(runtime, ref, record)
         if work["state"] == "idle" and not head_liveness["pid_known"]:
             # The fence holds this sprint until the head writes its launch identity: not idle yet.
@@ -1325,7 +1330,7 @@ def _replace_observer_for_no_progress(
     observers: dict[str, ObserverRecord],
     ref: str,
     record: ObserverRecord,
-    event: dict[str, Any],
+    event: dict[str, Any] | None,
     *,
     reason: str,
 ) -> dict[str, Any]:
@@ -1379,13 +1384,13 @@ def _replace_observer_for_provider_failure(
     observers: dict[str, ObserverRecord],
     ref: str,
     record: ObserverRecord,
-    event: dict[str, Any],
+    event: dict[str, Any] | None,
     reading: dict[str, Any],
 ) -> dict[str, Any]:
     """Record the refusing resource red, then replace the observer through the emergency path.
 
     The replacement walks the declared profile's chain (`_launch_observer`), so it lands on the
-    other family while this resource is red, and it carries the same pending batch.
+    other family while this resource is red, and it carries the same pending batch, if any.
     """
     from ummanu.head_health import failure_status, failure_until, until_text
 

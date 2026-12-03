@@ -1097,7 +1097,13 @@ class FakeHost:
         leaf = f"leaf:{handle}"
         head_run = head_ops.HeadRun(
             run_id=heartbeat_run_id or "fake-observer-run",
-            spec=head_ops.HeadSpec(profile_id=head, adapter="codex", model="gpt-5.6-terra", runtime=LOCAL_PTY_RUNTIME),
+            spec=head_ops.HeadSpec(
+                profile_id=head,
+                adapter="codex",
+                model="gpt-5.6-terra",
+                resource=self.catalog.profiles.get(head, {}).get("resource"),
+                runtime=LOCAL_PTY_RUNTIME,
+            ),
             workspace=str(workspace),
             task_ref=head_ops.TaskRef.sprint(reference),
             role="observer",

@@ -9,6 +9,7 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -149,6 +150,22 @@ def failure_until(kind: str, reset_at: float, now: float) -> float:
         return reset_at
     long_hold = kind in (KIND_QUOTA, KIND_PLAN)
     return now + (QUOTA_BACKOFF_SECONDS if long_hold else PROVIDER_FAILURE_BACKOFF_SECONDS)
+
+
+def record_provider_red(resource: str, reason: str, *, to: Any) -> bool:
+    """One `provider_red` owner notice for an `unauthenticated` resource, at most one per resource and
+    UTC day under its dedup key; True when this call wrote it. Never raises (`owner_events.record`)."""
+    from ummanu.board import owner_events
+
+    day = datetime.now(UTC).strftime("%Y-%m-%d")
+    return owner_events.record(
+        owner_events.PROVIDER_RED,
+        None,
+        f"Provider {resource} is unauthenticated: its key is expired or its login is missing "
+        f"({reason or 'no reason recorded'})",
+        f"{owner_events.PROVIDER_RED}:{resource}:unauthenticated:{day}",
+        to=to,
+    )
 
 
 def until_text(until: float) -> str:
@@ -400,11 +417,15 @@ class HeadHealth:
     The dispatcher also writes here without a probe (``record``): a head whose first turn ended on a
     provider error is a fresher verdict on its resource than any probe (secretary-1799), so it
     replaces the cached entry and holds for the same TTL.
+
+    Every written ``unauthenticated`` verdict raises the owner's ``provider_red`` notice in
+    ``owner_events`` (`record_provider_red`); a writer given none raises none.
     """
 
-    def __init__(self, catalog: Any, data_dir: Path) -> None:
+    def __init__(self, catalog: Any, data_dir: Path, *, owner_events: Any = None) -> None:
         self.catalog = catalog
         self.path = resource_health_path(data_dir)
+        self.owner_events = owner_events
 
     def check(self, head: str) -> HeadReadiness:
         try:
@@ -460,7 +481,8 @@ class HeadHealth:
         except RuntimeError:
             # The preflight still has a useful verdict when its observability cache cannot be
             # written.  A later dispatcher write will surface a broader data-dir failure.
-            pass
+            return verdict
+        self._notify(verdict)
         return verdict
 
     def record(
@@ -478,6 +500,7 @@ class HeadHealth:
         cache = self._load()
         cache[resource] = _cache_entry(cache.get(resource), verdict)
         self._save(cache)
+        self._notify(verdict)
         return verdict
 
     def reprobe(self, resource: str) -> HeadReadiness:
@@ -493,6 +516,10 @@ class HeadHealth:
 
     def snapshot(self) -> dict[str, Any]:
         return self._load()
+
+    def _notify(self, verdict: HeadReadiness) -> None:
+        if self.owner_events is not None and verdict.resource and verdict.status == "unauthenticated":
+            record_provider_red(verdict.resource, verdict.reason, to=self.owner_events)
 
     def _run(self, resource: str, probe: str, now: float) -> HeadReadiness:
         return run_probe(resource, probe, now)

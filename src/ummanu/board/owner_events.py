@@ -73,7 +73,7 @@ KIND_CLASS: dict[str, str] = {
     STEWARD_NEEDS_HUMAN: NEEDS_OWNER,
     SPRINT_CLOSED: NOTICE,
     SPRINT_STOPPED: NOTICE,
-    # Only for an `unauthenticated` probe: a login or plan only the owner can renew.
+    # Only for an `unauthenticated` resource: a login or plan only the owner can renew.
     PROVIDER_RED: NOTICE,
     PO_SESSION_MOVED: NOTICE,
     SPRINT_STALLED: STALL,

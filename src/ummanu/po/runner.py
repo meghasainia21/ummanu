@@ -1201,7 +1201,7 @@ class PoRunner:
             resource = account.resource
             now = time.time()
             try:
-                HeadHealth(None, self.data_dir).record(
+                HeadHealth(None, self.data_dir, owner_events=self.store).record(
                     resource,
                     failure_status(failure.kind),
                     f"provider error in a PO turn on {session.cli}/{session.model}: {failure.summary}",

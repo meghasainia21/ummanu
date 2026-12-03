@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.login_screen_fixtures import hold_on_login_screen
 from ummanu.codex_provider_events import _range_digest, _read_source
 from ummanu.dispatch.provider_failure import (
     is_provider_unavailable_return,
@@ -275,6 +276,38 @@ def _codex_run(workspace: Path, root: Path, path: Path) -> HeadRun:
         "bound_at": "2026-09-25T22:58:05Z",
     }
     return run.with_fanout_policy({**run.fanout_policy, "provider_source": source})
+
+
+class LoginScreenTests(unittest.TestCase):
+    """A Claude head with no transcript whose journal holds no turn: it never left its login screen."""
+
+    def _read(self, **screen: object) -> dict:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        hold_on_login_screen(self, root, "login-run", **screen)  # type: ignore[arg-type]
+        run = HeadRun(
+            run_id="login-run",
+            spec=HeadSpec(profile_id="claude-opus-high", adapter="claude", resource="claude-sub"),
+            workspace="/nonexistent",
+            task_ref=TaskRef.card("ummanu-1"),
+            role="worker",
+        )
+        return provider_failure_for_run(run, local_pty_root=root)
+
+    def test_a_settled_login_screen_is_an_auth_refusal_of_the_heads_resource(self) -> None:
+        reading = self._read()
+
+        self.assertEqual(reading["state"], "failed")
+        self.assertEqual((reading["resource"], reading["error"]["kind"]), ("claude-sub", KIND_AUTH))
+        self.assertIn("Login expired", reading["error"]["summary"])
+
+    def test_a_login_screen_still_printing_is_no_answer(self) -> None:
+        self.assertEqual(self._read(settled=False)["state"], "unavailable")
+
+    def test_before_a_first_turn_only_a_login_refusal_counts(self) -> None:
+        reading = self._read(lines=["  ⎿  API Error: 500 Internal server error", "> "])
+        self.assertEqual(reading["state"], "unavailable")
 
 
 class RunBoundReaderTests(unittest.TestCase):
