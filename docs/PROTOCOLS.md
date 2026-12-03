@@ -854,6 +854,8 @@ rule as CHECKs.
 | `po_card_escalated` | `needs_owner` | `TaskWriter.escalate_po_card` (the dispatcher), in the escalation transaction, for an unresolved timed or failed PO episode (below) | the card | `po_card_escalated:<card>:<claim or answer event id>` |
 | `steward_needs_human` | `needs_owner` | `TaskWriter.move` of a steward report card to Blocked by role `steward` whose reason carries a non-empty "Needs a human" section | the report card | `steward_needs_human:<card>:<move event id>` |
 | `po_session_moved_account` | `needs_owner` | the PO service, when its runner moved a turn to the other CLI family after an auth, plan or quota refusal (`PoRunner._fall_over`) | `po-session:<id>` | `po_session_moved_account:<session>:<seq>` |
+| `po_session_moved_account` | `needs_owner` | the same, when a turn ran on another account of its CLI because its own was refused or held red | `po-session:<id>` | `po_session_moved_account:<session>:<left resource>:<joined resource>:<left until>` |
+| `po_session_moved_account` | `needs_owner` | the same, when a refused turn failed with every account it could use held red | `po-session:<id>` | `po_session_moved_account:no-account:<resource>@<until>,...` |
 | `po_session_moved` | `notice` | the same, for any other provider refusal (429, 5xx, reconnect exhaustion) | `po-session:<id>` | `po_session_moved:<session>:<seq>` |
 | `sprint_closed` | `notice` | `SprintWriter.close`, after the close commits | the sprint | `sprint_closed:<sprint>:<close event id>` |
 | `sprint_stopped` | `notice` | `SprintWriter` in the budget charge that reached the hard limit (the dispatcher's budget pass), in its transaction | the sprint | `sprint_stopped:<sprint>:<charge request id>` |
@@ -1363,15 +1365,19 @@ or ceiling; a standing automation at the start of its next tick.
    the same inputs. A reviewer reviews the same candidate; a worker continues the same card in the same
    workspace with the same TASK.md and report generation; an observer gets the same pending batch
    (`fallback_head` on its record names the profile running in place of the declared one); a standing
-   automation resumes from its watermark; a PO session moves to the other CLI's first model in
-   `po.models` (same effort when offered) and the same turn is given again with the session's recent feed.
+   automation resumes from its watermark. A PO turn is given again, in a new conversation with the
+   session's recent feed, on the next ready account of its own CLI when the refusal is the account's
+   (auth, plan, quota) or its resource was already held red, else on the other CLI's first model in
+   `po.models` (same effort when offered). A PO turn launches on the first account of its CLI not held
+   red and keeps its conversation; the resource recorded red is the account the turn ran on.
    The summary is the CLI's final error, not a retry notice before it.
 4. One card comment and the tick outcome (`worker-provider-fallback` / `review-provider-fallback`) name
    the head, the resource, the error summary (secrets and request identifiers removed), when the resource
    comes back and the head switched to (`switched_to`). A fallback that puts the reviewer in the worker's
-   own family says so on the card: allowed, recorded, not a defect. A moved PO session writes one owner
-   event on `po-session:<id>` naming the picked head, the running head, the turn and the error class
-   (`po_session_moved_account` for auth, plan or quota, else `po_session_moved`).
+   own family says so on the card: allowed, recorded, not a defect. A PO turn moved to the other CLI
+   writes one owner event on `po-session:<id>` naming the picked head, the running head, the turn and the
+   error class (`po_session_moved_account` for auth, plan or quota, else `po_session_moved`); a move to
+   another account of the same CLI writes one `po_session_moved_account` per left resource and hold.
 
 None of this charges a round, a respawn, the red-review counter or the sprint budget. New launches walk
 from the preferred head, so they return to the primary once its resource is green again
@@ -1381,7 +1387,9 @@ switched back.
 **Empty chain** means every provider of the chain is down. The card is Blocked once, for the operator
 (`worker-provider-blocked` / `review-provider-blocked`, blocked reason `operator`), with every resource,
 its status and its reset time in the reason; the candidate, gate receipt and workspace are kept. A PO
-turn with no launchable other CLI settles `failed` with both resources red.
+turn with no ready account left settles `failed`; when every account it could use is held red, the owner
+gets one `po_session_moved_account` naming each resource and its reset time, and again only when that set
+or a reset time changes.
 
 **Configuration.** `ummanu config check` and `ummanu doctor` fail, naming the profile, when a `claude` or
 `codex` profile's chain reaches no profile of the other family on another resource at the same effort

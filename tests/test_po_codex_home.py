@@ -54,6 +54,7 @@ class PoCodexHomeTests(unittest.TestCase):
             self.data,
             executables=executables,
             turn_launcher=unscoped_test_launch,
+            head_specs={},
             env={
                 **os.environ,
                 "FAKE_LOG": str(self.log),

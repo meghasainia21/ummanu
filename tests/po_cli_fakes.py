@@ -10,7 +10,9 @@ CLI refuses every turn with its provider's own spent-usage-limit message, as the
 names a reset (`codex_quota_wall`) three days after the refusal, so it never expires with the calendar.
 While the file `$FAKE_LOG.refuse-<cli>` exists, that CLI prints each of its lines as an error record
 (Codex an `error` event, then `turn.failed` on the last line; Claude an `is_error` result per line) and
-fails the turn, as the real CLI does after its own retries. Codex also logs `$CODEX_HOME`.
+fails the turn, as the real CLI does after its own retries. Codex also logs `$CODEX_HOME`. A Claude turn
+given `--settings <file>` runs on that file's account: the two files above refuse only turns on the
+runtime user's own login, and `<file>.refuse` refuses that account's turns as `$FAKE_LOG.refuse-claude` does.
 
 Each also says which model it ran the way the real CLI does: Claude's result object keys `modelUsage`
 by the full id (`FAKE_CLAUDE_RESOLVED` of the alias it was given, the session's own model first and a
@@ -59,12 +61,14 @@ if flag == "--resume" and session not in saved:
 if flag == "--session-id" and session in saved:
     print(f"Error: Session ID {session} is already in use.", file=sys.stderr)
     sys.exit(1)
-if os.path.exists(log + ".refuse-claude"):
-    for line in open(log + ".refuse-claude").read().splitlines():
+account = argv[argv.index("--settings") + 1] if "--settings" in argv else None
+refusal = account + ".refuse" if account else log + ".refuse-claude"
+if os.path.exists(refusal):
+    for line in open(refusal).read().splitlines():
         print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "session_id": session,
                           "result": line}), flush=True)
     sys.exit(1)
-if os.path.exists(log + ".quota-claude"):
+if account is None and os.path.exists(log + ".quota-claude"):
     print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "session_id": session,
                       "result": "You've hit your weekly limit \u00b7 resets 1am (UTC)"}))
     sys.exit(1)
