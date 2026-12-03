@@ -10,10 +10,10 @@ from pathlib import Path
 from typing import Any
 
 from ummanu._fsutil import write_text_atomic
-from ummanu.dispatch.helpers import _legacy_worker_branch
+from ummanu.dispatch.helpers import _legacy_worker_branch, _tail
 from ummanu.dispatch.host_runtime.catalog import _same_repo
 from ummanu.dispatch.launch import CAUSE_BASE_BRANCH_CONTRACT, CAUSE_WORKSPACE_CONTRACT
-from ummanu.dispatch.types import HostError
+from ummanu.dispatch.types import HostError, WorkerBaseSyncRefused
 from ummanu.infra import git_worktree
 from ummanu.projects.integration_base import is_exact_sha as _is_exact_ref_sha
 from ummanu.runtime.role_env import (
@@ -45,6 +45,38 @@ class WorkspaceEnvironmentMixin:
             return seed
         self._remote_git_checked(project, repo, ["fetch", "origin", seed], "git fetch")
         return f"origin/{seed}"
+
+    def _sync_worker_base(self, workspace: Path, base: str, *, project: str) -> dict[str, Any]:
+        """Rebase a lagging worker branch onto the fetched integration base, keeping every worker commit.
+
+        A current branch is not touched. A dirty worktree or a conflict leaves HEAD where it was.
+        """
+        upstream = self._fetch_seed(workspace, base, project=project)
+        git = ["git", "-C", str(workspace)]
+        lag = self._run([*git, "rev-list", "--count", f"HEAD..{upstream}"], "worker base lag").stdout
+        behind = int(lag.strip())
+        if behind == 0:
+            return {"behind": 0, "action": "unchanged"}
+        before = self._run([*git, "rev-parse", "HEAD"], "worker base sync head").stdout.strip()
+        dirty = _nul_paths(self._run([*git, "diff", "--name-only", "-z", "HEAD"], "worker base sync dirty").stdout)
+        if dirty:
+            raise _base_sync_refused(behind, upstream, "dirty", dirty, "uncommitted changes block the rebase", "")
+        rebased = self.run_capture([*git, "rebase", "--no-autostash", upstream], "worker base rebase")
+        if rebased.returncode == 0:
+            return {"behind": behind, "action": "rebased"}
+        output = _tail((rebased.stderr or rebased.stdout or "").strip(), lines=8)
+        conflicts = _nul_paths(
+            self._run([*git, "diff", "--name-only", "-z", "--diff-filter=U"], "worker base sync conflicts").stdout
+        )
+        # No rebase in progress is the only case abort refuses; the HEAD check below is the contract.
+        self.run_capture([*git, "rebase", "--abort"], "worker base rebase abort")
+        restored = self._run([*git, "rev-parse", "HEAD"], "worker base sync restore").stdout.strip()
+        if restored != before:
+            raise HostError(
+                f"worker branch rebase onto {upstream} failed and HEAD could not be restored to {before} "
+                f"(it is at {restored}): {output}"
+            )
+        raise _base_sync_refused(behind, upstream, "conflict", conflicts, "the rebase conflicts", output)
 
     def _validate_resumable_workspace(self, task: dict[str, Any], workspace: str) -> None:
         """Accept only the registered project worktree on this card's worker branch."""
@@ -351,3 +383,20 @@ def _optional_guard_prefix(root: Path, interpreter: str) -> tuple[Path | None, s
     except (OSError, RuntimeError, ValueError) as exc:
         return None, f"prefix is unresolvable ({type(exc).__name__})"
     return prefix, ""
+
+
+def _nul_paths(listing: str) -> list[str]:
+    return [path for path in listing.split("\0") if path]
+
+
+def _base_sync_refused(
+    behind: int, upstream: str, reason: str, paths: list[str], cause: str, output: str
+) -> WorkerBaseSyncRefused:
+    named = ", ".join(paths) if paths else "(none named by git)"
+    detail = f"; git: {output}" if output else ""
+    return WorkerBaseSyncRefused(
+        f"worker branch is {behind} commit(s) behind {upstream} and was not updated: {cause} "
+        f"in {named}; the branch keeps its pre-update HEAD and commits{detail}",
+        base_sync={"behind": behind, "action": "refused", "reason": reason, "paths": paths},
+        bring_up_cause=CAUSE_WORKSPACE_CONTRACT,
+    )

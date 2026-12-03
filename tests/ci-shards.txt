@@ -115,6 +115,7 @@ unit tests/test_local_pty_backend_owners.py
 unit tests/test_production_blocked_fence.py
 unit tests/test_disk_admission.py
 component tests/test_worker_card_comments.py
+component tests/test_worker_base_sync.py
 unit tests/test_post_merge_watch.py
 integration-dispatcher tests/test_dispatcher_gate_receipt.py
 integration-heads tests/test_dispatcher_launch_intent.py

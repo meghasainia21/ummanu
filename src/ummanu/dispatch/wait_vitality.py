@@ -71,6 +71,7 @@ from ummanu.dispatch.watchdog import (
     wait_cycle_token as _wait_cycle_token,
 )
 from ummanu.dispatch.worker_launch import (
+    base_sync_fields as _base_sync_fields,
     bring_up_worker_head as _bring_up_worker_head,
     write_worker_relaunch_intent as _write_worker_relaunch_intent,
 )
@@ -1342,6 +1343,7 @@ def _respawn_wait_bring_up(
 ) -> dict[str, Any]:
     ref = task["ref"]
     stopped = role_run(record, kind)
+    relaunch: dict[str, Any] = {}
     if kind == "review":
         step = "review"
         # Only the reviewer is stalled; its pane goes and the workspace stays. A stall is not a
@@ -1409,6 +1411,7 @@ def _respawn_wait_bring_up(
         runtime.record_worker_routing(task, record, launched.run)
         _clear_launch_intent(record)
         record.worker_started_at = record.worker_progress_at = now
+        relaunch = _base_sync_fields(launched)
     if kind == "review":
         record.review_started_at = record.review_progress_at = now
     # Persist the restart before commenting: there is no try/except here, so a raising comment
@@ -1453,6 +1456,7 @@ def _respawn_wait_bring_up(
         step=step,
         action=f"{kind}-respawned",
         **({"reason": trigger} if degraded else {}),
+        **relaunch,
     )
 
 

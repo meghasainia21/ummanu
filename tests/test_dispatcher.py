@@ -105,6 +105,7 @@ from ummanu.dispatch.types import (
     STOPPED_BY_WATCHDOG,
     DispatcherError,
     HostError,
+    WorkerBaseSyncRefused,
 )
 from ummanu.infra.checkpoint_run import load_checkpoint_state, run_checkpoint
 from ummanu.projects.contract import (
@@ -3553,6 +3554,51 @@ class DispatcherRuntimeTests(DispatcherRuntimeFixture, unittest.TestCase):
             _attempt_request_id(original_attempt, "worker-report-done", "ummanu-510", "1"),
             _attempt_request_id(restarted["attempt_id"], "worker-report-done", "ummanu-510", "1"),
         )
+
+    def _reach_rework_decision(self, request_id: str) -> None:
+        self.start_dispatcher()
+        self._run_worker_to_validate()
+        self.assertEqual(self.tick()["action"], "review-started")
+        self.writer.verdict(
+            role="reviewer",
+            actor="reviewer",
+            reference="ummanu-510",
+            kind="red",
+            body="fix this\nOpen blockers: BLOCKER-fixture",
+            request_id=request_id,
+        )
+        self.assertEqual(self.tick()["to"], "assessment")
+        self._decide("rework")
+
+    def test_a_rework_relaunch_outcome_carries_the_base_sync(self) -> None:
+        self._reach_rework_decision("review-red-base-sync-rebased")
+        self.host.restart_base_sync = {"behind": 3, "action": "rebased"}
+
+        reworked = self.tick()
+
+        self.assertEqual(reworked["status"], "ok", reworked)
+        self.assertEqual(reworked["base_sync"], {"behind": 3, "action": "rebased"})
+        self.assertEqual(self.host.calls.count("restart_worker"), 1)
+
+    def test_a_refused_base_sync_blocks_the_rework_with_its_reason(self) -> None:
+        self._reach_rework_decision("review-red-base-sync-refused")
+        refusal = {"behind": 2, "action": "refused", "reason": "conflict", "paths": ["shared.txt"]}
+        self.host.fail_restart_error = WorkerBaseSyncRefused(
+            "worker branch is 2 commit(s) behind origin/main and was not updated: the rebase conflicts in shared.txt",
+            base_sync=refusal,
+            bring_up_cause="workspace_contract",
+        )
+
+        blocked = self.tick()
+
+        self.assertEqual(blocked["status"], "blocked", blocked)
+        self.assertEqual(blocked["reason"], "rework bring-up failed")
+        self.assertEqual(blocked["base_sync"], refusal)
+        self.assertEqual(blocked["failure_class"], "task")
+        self.assertIn("2 commit(s) behind origin/main", blocked["failure_reason"])
+        self.assertIn("conflicts in shared.txt", blocked["failure_reason"])
+        self.assertEqual(self.reader.show("ummanu-510")["state"], "blocked")
+        self.assertEqual(self.host.prepared, ["ummanu-510"], "no rework head came up")
 
     def test_worker_report_clears_the_worker_wait_watchdog(self) -> None:
         self.start_dispatcher()

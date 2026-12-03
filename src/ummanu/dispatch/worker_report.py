@@ -48,6 +48,7 @@ from ummanu.dispatch.types import HostError
 from ummanu.dispatch.watchdog import reset_idle as _reset_idle, reset_wait as _reset_wait
 from ummanu.dispatch.worker_comments import task_doc_comment_keys as _task_doc_comment_keys
 from ummanu.dispatch.worker_launch import (
+    base_sync_fields as _base_sync_fields,
     bring_up_worker_head as _bring_up_worker_head,
     write_worker_relaunch_intent as _write_worker_relaunch_intent,
 )
@@ -650,6 +651,7 @@ def _reject_stale_done(
         "pilot_ref": ref,
         "attempt_id": attempt_id,
         "action": "stale-done-rework",
+        **_base_sync_fields(launched),
     }
 
 

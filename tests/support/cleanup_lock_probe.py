@@ -112,7 +112,7 @@ def run_host_operations(data_dir: Path) -> dict[str, tuple[Any, LockProbes]]:
     operations: dict[str, tuple[dict[str, Any], Callable[[CommandHostRuntime], Any]]] = {
         "prepare_worker": (
             {**prepare, "restore_workspace": str(workspace), "_validate_resumable_workspace": None,
-             "_workspace_environment_ready": False},
+             "_workspace_environment_ready": False, "_sync_worker_base": {"behind": 0, "action": "unchanged"}},
             lambda host: host.prepare_worker(task, "sample-1-worker", "codex"),
         ),
         "prepare_worker (fresh workspace)": (
@@ -122,7 +122,8 @@ def run_host_operations(data_dir: Path) -> dict[str, tuple[Any, LockProbes]]:
         "restart_worker": (
             {"_require_cleanup_admission": None, "_require_project_available": None,
              "_refuse_legacy_record": None, "_prepare_workspace_environment": None,
-             "_require_workspace_environment": None, **launch},
+             "_require_workspace_environment": None, "_sync_worker_base": {"behind": 0, "action": "unchanged"},
+             **launch},
             lambda host: host.restart_worker(task, _record(workspace)),
         ),
         "start_review": (

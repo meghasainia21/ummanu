@@ -194,7 +194,7 @@ class WaitOutcomeTests(unittest.TestCase):
             patch(wait, "_write_worker_relaunch_intent", "disk refused" if case == "intent-unwritable" else None)
             patch(wait, "_launch_intent_unwritable", forwarded)
             patch(wait, "_bring_up_worker_head", (None, forwarded) if case == "respawn-failed"
-                  else (SimpleNamespace(run={"run_id": "successor"}), None))
+                  else (SimpleNamespace(run={"run_id": "successor"}, base_sync={}), None))
             patch(runtime, "record_worker_routing")
             patch(wait.attempt_accounting, "terminal_effect")
             args = (runtime, task, record, records, payload, "tick-attempt")
