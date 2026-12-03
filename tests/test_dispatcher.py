@@ -1058,7 +1058,7 @@ class DispatcherRuntimeTests(DispatcherRuntimeFixture, unittest.TestCase):
     def test_a_chain_entry_that_left_the_registry_is_not_launched(self) -> None:
         """A canon may name a profile that a later edit removed. The walk drops it rather than
         pinning the claim to a head nothing can start: an unknown head has no resource to probe,
-        and its readiness reads `unknown`, which is launch-allowed."""
+        so the walk rejects it as `missing` before asking its readiness."""
         self.start_dispatcher()
         self.catalog.profiles["codex"] = dict(
             self.catalog.profiles["codex"], fallback=["claude-retired", "claude-opus"]

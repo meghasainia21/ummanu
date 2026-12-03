@@ -602,7 +602,7 @@ class ProviderFailureFallbackTests(DispatcherRuntimeFixture, unittest.TestCase):
 
         self.assertEqual(waited["action"], "waiting-review-verdict")
         self.assertEqual(self._record().review_head, "codex-reviewer")
-        self.assertEqual(self._resource_health(), {})
+        self.assertEqual({entry["status"] for entry in self._resource_health().values()}, {"ready"})
 
 
 if __name__ == "__main__":
