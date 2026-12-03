@@ -654,6 +654,8 @@ class FakeHost:
         # The relaunch twin of `fail_prepare_error`: a rework or respawn bring-up whose failure the
         # caller has to read for more than its message, e.g. a head pane that was not ready.
         self.fail_restart_error: Exception | None = None
+        # What the real host's base sync answers for a worker brought up in its retained checkout.
+        self.restart_base_sync: dict[str, object] = {}
         self.fail_complete_reason = ""
         self.landed_commit = ""
         self.worker_status_result: dict | None = None
@@ -931,6 +933,7 @@ class FakeHost:
             "delivery_evidence": {},
             # The head's own run, as `spawn` returns it (secretary-1412).
             "head_run": dict(launched.head_run),
+            "base_sync": self.restart_base_sync,
         }
 
     def observer_workspace(self, reference: str) -> str:
@@ -1311,7 +1314,7 @@ class FakeHost:
             run_id=heartbeat_run_id,
         )
         self._write_head_pid("worker", task["ref"], head_run=launched.head_run, leaf=launched.leaf)
-        return launched
+        return replace(launched, base_sync=self.restart_base_sync)
 
     def _launched(
         self,

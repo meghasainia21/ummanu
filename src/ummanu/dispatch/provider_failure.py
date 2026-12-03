@@ -452,7 +452,11 @@ def _relaunch_worker(
     choice: HeadChoice,
     evidence: dict[str, Any],
 ) -> dict[str, Any]:
-    from ummanu.dispatch.worker_launch import bring_up_worker_head, write_worker_relaunch_intent
+    from ummanu.dispatch.worker_launch import (
+        base_sync_fields,
+        bring_up_worker_head,
+        write_worker_relaunch_intent,
+    )
 
     ref = task["ref"]
     step = "advance"
@@ -513,6 +517,7 @@ def _relaunch_worker(
         **evidence,
         "switched_to": choice.head,
         "reason": f"{evidence['head']} failed on its provider ({evidence['error']}); relaunched on {choice.head}",
+        **base_sync_fields(launched),
     }
 
 

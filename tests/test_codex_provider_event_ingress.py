@@ -1641,8 +1641,10 @@ class ProductionPostDeliveryHandoffContractTests(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
 
-    def _run(self, args: list[str], _label: str, **_kwargs) -> subprocess.CompletedProcess:
-        return subprocess.CompletedProcess(args, 0, stdout="contract-sha\n", stderr="")
+    def _run(self, args: list[str], label: str, **_kwargs) -> subprocess.CompletedProcess:
+        # The relaunch's integration base is current: the handoff, not the rebase, is under test.
+        stdout = "0\n" if label == "worker base lag" else "contract-sha\n"
+        return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
 
     def _real_preflight(
         self,
