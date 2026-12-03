@@ -6661,18 +6661,18 @@ class DispatcherRuntimeTests(DispatcherRuntimeFixture, unittest.TestCase):
         """A card can pin its own worker/reviewer head. The resolved pair is written to the board
         at claim and re-read on adoption, so a lost override shows up as a claim divergence."""
         self.start_dispatcher()
-        self.board.save_metadata(12, {"head": "claude", "review_head": "claude-reviewer"})
+        self.board.save_metadata(12, {"head": "claude-opus", "review_head": "claude-default"})
 
         self.tick()
 
         routing = self.reader.show("ummanu-510")["routing"]
-        self.assertEqual(routing["resolved_worker_head"], "claude")
-        self.assertEqual(routing["resolved_review_head"], "claude-reviewer")
+        self.assertEqual(routing["resolved_worker_head"], "claude-opus")
+        self.assertEqual(routing["resolved_review_head"], "claude-default")
         record = self.runtime.production_state.records(self.runtime.production_state.load())[
             "ummanu-510"
         ]
-        self.assertEqual(record.head, "claude")
-        self.assertEqual(record.review_head, "claude-reviewer")
+        self.assertEqual(record.head, "claude-opus")
+        self.assertEqual(record.review_head, "claude-default")
 
     def routing_history(self) -> list:
         return routing_attempts(task_audit_for(self.board).events("ummanu-510", kind="routing"))
