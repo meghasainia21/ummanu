@@ -97,12 +97,14 @@
     "secret_store": {"type": "object", "required": ["initialized", "secret_count", "last_modified_at", "installation_key", "materialize"], "properties": {"installation_key": {"type": "object", "required": ["present", "usable"]}, "materialize": {"type": "array", "items": {"type": "object", "required": ["target", "path", "count"]}}}},
     "recovery": {
       "type": "object",
-      "required": ["resources", "credential_consumers", "paths", "materializations", "bypasses", "catalog_envelope_divergences", "registry_error"],
+      "required": ["resources", "credential_consumers", "paths", "materializations", "materialization_error", "credential_files", "bypasses", "catalog_envelope_divergences", "registry_error"],
       "properties": {
         "resources": {"type": "array"},
         "credential_consumers": {"type": "array"},
         "paths": {"type": "array"},
         "materializations": {"type": "array"},
+        "materialization_error": {"type": ["string", "null"]},
+        "credential_files": {"type": "array"},
         "bypasses": {"type": "array"},
         "catalog_envelope_divergences": {"type": "array", "items": {"type": "string"}},
         "registry_error": {"type": ["string", "null"]}

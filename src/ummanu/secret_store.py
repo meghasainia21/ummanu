@@ -41,6 +41,7 @@ anything outside it rather than take in a file it would hand back as different b
 from __future__ import annotations
 
 import base64
+import hmac
 import json
 import os
 import re
@@ -1002,6 +1003,105 @@ def materialize_path(instance_dir: Path, entry: dict[str, Any]) -> Path:
     raise SecretStoreStateError(
         f"secret {entry.get('id')!r} has an unknown materialization target {target!r}"
     )
+
+
+def materialize_reconciliation(
+    instance_dir: Path, *, runtime_env: Path, compare_values: bool
+) -> tuple[dict[str, Any], ...]:
+    """Per target file, each variable `materialize_secrets` would add, overwrite or drop, by name.
+
+    Values are compared only with the installation key and only as equal or differs; no value or
+    digest of one is returned. `runtime_env` is the file the `runtime-env` target resolves to.
+    """
+    instance_dir = Path(instance_dir)
+    secrets = list_secrets(instance_dir)
+    groups: dict[tuple[str, Path], list[dict[str, Any]]] = {}
+    for entry in secrets:
+        instruction = entry.get("materialize")
+        if not instruction:
+            continue
+        target = str(instruction["target"])
+        path = runtime_env if target == MATERIALIZE_RUNTIME_ENV else materialize_path(instance_dir, entry)
+        groups.setdefault((target, path), []).append(entry)
+    key: bytes | None = None
+    comparison = "not-compared"
+    if compare_values and groups:
+        try:
+            key = load_installation_key(instance_dir)
+            comparison = "compared"
+        except SecretStoreError:
+            comparison = "locked"
+    catalogued_ids = {str(entry["environment"]): str(entry["id"]) for entry in secrets if entry.get("environment")}
+    rows: list[dict[str, Any]] = []
+    for (target, path), entries in sorted(groups.items(), key=lambda item: (item[0][0], str(item[0][1]))):
+        live_state, live, reason = _live_env_variables(path)
+        by_name = {str(entry["environment"]): entry for entry in entries}
+        variables: list[dict[str, Any]] = []
+        if live_state != "unreadable":
+            for name in sorted(by_name):
+                entry = by_name[name]
+                if live is None or name not in live:
+                    variables.append({"variable": name, "secret_id": entry["id"], "action": "add", "value": None})
+                    continue
+                value = comparison if key is None else _value_match(instance_dir, entry["id"], live[name], key)
+                variables.append({"variable": name, "secret_id": entry["id"], "action": "overwrite", "value": value})
+            for name in sorted(set(live or ()) - set(by_name)):
+                variables.append(
+                    {
+                        "variable": name,
+                        "secret_id": catalogued_ids.get(name) or _variable_secret_id(name),
+                        "action": "drop",
+                        "value": None,
+                    }
+                )
+        rows.append(
+            {
+                "target": target,
+                "path": str(path),
+                "count": len(entries),
+                "live": live_state,
+                "live_reason": reason,
+                "comparison": comparison,
+                "variables": variables,
+            }
+        )
+    return tuple(rows)
+
+
+def _live_env_variables(path: Path) -> tuple[str, dict[str, str] | None, str | None]:
+    """(`present`, `missing` or `unreadable`, the variables of a present file, why it is unreadable)."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return "missing", None, None
+    except OSError as exc:
+        return "unreadable", None, exc.strerror or "cannot be inspected"
+    if not stat.S_ISREG(info.st_mode):
+        return "unreadable", None, "not a regular file"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return "unreadable", None, "cannot be read as UTF-8 text"
+    try:
+        return "present", parse_env_file(text, source=str(path)), None
+    except SecretStoreValidationError as exc:
+        return "unreadable", None, str(exc)
+
+
+def _value_match(instance_dir: Path, secret_id: str, live: str, key: bytes) -> str:
+    try:
+        stored = _read_value(instance_dir, secret_id, key)
+    except SecretStoreError:
+        return "unreadable"
+    return "equal" if hmac.compare_digest(stored, live.encode("utf-8")) else "differs"
+
+
+def _variable_secret_id(name: str) -> str | None:
+    """The id `import` would give an uncatalogued variable, or None when it would refuse the name."""
+    try:
+        return secret_id_for_variable(name)
+    except SecretStoreValidationError:
+        return None
 
 
 def parse_env_file(text: str, *, source: str = "env file") -> dict[str, str]:

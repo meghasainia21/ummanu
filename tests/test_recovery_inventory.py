@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -409,6 +411,28 @@ class RecoveryInventoryTests(unittest.TestCase):
         self.assertNotIn("transport", text)
         self.assertFalse([row for row in snapshot["bypasses"] if row.get("entry") in LEGACY_SECRET_IDS])
 
+    def test_only_a_probe_that_reads_the_openrouter_file_expects_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            instance, report = self.fixture(root)
+            with mock.patch.dict(os.environ, {"HOME": str(root / "home")}):
+                without = collect_recovery_inventory(report, inspect_live=False, checkpoint={})
+                write_installed_pair(
+                    instance,
+                    REGISTRY.replace(
+                        "resources:\n",
+                        "resources:\n  openrouter:\n    account: pooled\n"
+                        "    probe: python3 -P -m ummanu.runtime.resource_probe --resource openrouter\n",
+                    ),
+                )
+                expected = collect_recovery_inventory(report, inspect_live=False, checkpoint={})
+
+        self.assertEqual(without["credential_files"], [])
+        self.assertEqual(
+            [(row["path"], row["expected_by"], row["state"]) for row in expected["credential_files"]],
+            [(str(root / "home" / ".hermes" / ".env"), ["probe:openrouter"], "missing")],
+        )
+
     def test_repeated_inventory_does_not_change_repository_or_dispatcher_cache(self) -> None:
         now = time.time()
         recorded = {"used": {"status": "ready", "reason": "cached", "checked_at": now}}
@@ -435,6 +459,184 @@ class RecoveryInventoryTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(before_cache, after_cache)
         self.assertEqual(before_status, after_status)
+
+
+OPENROUTER_PROBE = "python3 -P -m ummanu.runtime.resource_probe --resource openrouter"
+
+RESTORE_REGISTRY = f"""resources:
+  openrouter:
+    account: pooled
+    probe: {OPENROUTER_PROBE}
+  claude-sub:
+    account: primary
+    probe: 'true'
+  openai-sub:
+    account: primary
+    probe: 'true'
+profiles:
+  worker:
+    resource: openai-sub
+    adapter: codex
+    fallback: []
+role_defaults:
+  new_card: worker
+"""
+
+STORED_TOKEN = "fixture-stored-token"
+STORED_OPENROUTER = "fixture-openrouter-key"
+
+
+class PostRestoreDoctorTests(unittest.TestCase):
+    """`doctor --json` on a recorded post-restore state and on a healthy one of the same shape."""
+
+    def installation(self, root: Path, *, health: str) -> Path:
+        instance = root / "instance"
+        data = root / "data"
+        instance.mkdir()
+        (instance / "instance.yaml").write_text(
+            f"version: 1\nname: test\ndata_dir: {data}\n"
+            "offsite:\n  instance_remote: https://github.com/example/instance.git\n",
+            encoding="utf-8",
+        )
+        write_installed_pair(instance, RESTORE_REGISTRY)
+        now = time.time()
+        recorded = {
+            "claude-sub": {"status": "exhausted" if health == "red" else "ready", "reason": "fixture",
+                           "checked_at": now, "until": now + 3600},
+            "openai-sub": {"status": "unauthenticated" if health == "red" else "ready", "reason": "fixture",
+                           "checked_at": now, "until": now + 3600},
+            "openrouter": {"status": "ready", "reason": "fixture", "checked_at": now, "until": now + 3600},
+        }
+        cache = data / "dispatcher" / "resource_health.json"
+        cache.parent.mkdir(parents=True)
+        cache.write_text(json.dumps(recorded), encoding="utf-8")
+        initialize_store(instance, phrase=" ".join(RECOVERY_WORDS[:16]), actor="tester")
+        set_secret(
+            instance,
+            secret_id="provider.token",
+            value=STORED_TOKEN.encode(),
+            scope="installation",
+            purpose="provider login",
+            actor="tester",
+            environment="PROVIDER_TOKEN",
+            materialize={"target": "runtime-env"},
+        )
+        set_secret(
+            instance,
+            secret_id="openrouter_api_key",
+            value=STORED_OPENROUTER.encode(),
+            scope="installation",
+            purpose="openrouter",
+            actor="tester",
+            environment="OPENROUTER_API_KEY",
+            materialize={"target": "file", "path": "~/.hermes/.env"},
+        )
+        return instance
+
+    def write_env(self, path: Path, text: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        path.chmod(0o600)
+
+    def doctor(self, root: Path, instance: Path, *arguments: str) -> str:
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(root / "home"), "UMMANU_INSTANCE": str(instance)}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out):
+            main(["doctor", "--instance", str(instance), "--offline", "--dry-run", *arguments])
+        return out.getvalue()
+
+    @staticmethod
+    def values(payload: dict) -> list[tuple]:
+        return sorted(
+            (row["target"], row["comparison"], item["variable"], item["action"], item["value"])
+            for row in payload["status"]["recovery"]["materializations"]
+            for item in row["variables"]
+        )
+
+    @staticmethod
+    def restore_findings(findings: list[dict], root: Path, instance: Path) -> list[tuple]:
+        hermes = str(root / "home" / ".hermes" / ".env")
+        runtime = str(instance / "runtime.env")
+        return sorted(
+            [("resource_readiness", row["resource"]) for row in findings if row["code"] == "resource_readiness"]
+            + [("credential_file", row["path"]) for row in findings
+               if row["code"] == "credential_file" and row["path"] == hermes]
+            + [("materialization_divergence", row["path"], row.get("variable"), row.get("secret_id"))
+               for row in findings if row["code"] == "materialization_divergence" and row["path"] == runtime]
+        )
+
+    def test_post_restore_state_names_red_resources_missing_openrouter_file_and_runtime_env_divergence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            instance = self.installation(root, health="red")
+            self.write_env(instance / "runtime.env", "PROVIDER_TOKEN=fixture-live-token\n")
+            text = self.doctor(root, instance, "--json")
+            findings = json.loads(text)["findings"]
+
+            self.assertEqual(
+                self.restore_findings(findings, root, instance),
+                [
+                    ("credential_file", str(root / "home" / ".hermes" / ".env")),
+                    ("materialization_divergence", str(instance / "runtime.env"), "PROVIDER_TOKEN", "provider.token"),
+                    ("resource_readiness", "claude-sub"),
+                    ("resource_readiness", "openai-sub"),
+                ],
+            )
+            for value in (STORED_TOKEN, "fixture-live-token", STORED_OPENROUTER):
+                self.assertNotIn(value, text)
+
+    def test_healthy_state_of_the_same_shape_has_none_of_those_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            instance = self.installation(root, health="ready")
+            self.write_env(instance / "runtime.env", f"PROVIDER_TOKEN={STORED_TOKEN}\n")
+            self.write_env(root / "home" / ".hermes" / ".env", f"OPENROUTER_API_KEY={STORED_OPENROUTER}\n")
+            payload = json.loads(self.doctor(root, instance, "--json"))
+
+            self.assertEqual(self.restore_findings(payload["findings"], root, instance), [])
+            self.assertEqual(
+                self.values(payload),
+                [
+                    ("file", "compared", "OPENROUTER_API_KEY", "overwrite", "equal"),
+                    ("runtime-env", "compared", "PROVIDER_TOKEN", "overwrite", "equal"),
+                ],
+            )
+
+    def test_a_dropped_variable_is_a_finding_and_a_missing_key_locks_the_comparison(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            instance = self.installation(root, health="ready")
+            self.write_env(instance / "runtime.env", "EXTRA_TOKEN=fixture-extra\nPROVIDER_TOKEN=fixture-live-token\n")
+            (instance / "secrets" / "installation.key").unlink()
+            payload = json.loads(self.doctor(root, instance, "--json"))
+            findings = payload["findings"]
+
+        self.assertEqual(
+            self.values(payload),
+            [
+                ("file", "locked", "OPENROUTER_API_KEY", "add", None),
+                ("runtime-env", "locked", "EXTRA_TOKEN", "drop", None),
+                ("runtime-env", "locked", "PROVIDER_TOKEN", "overwrite", "locked"),
+            ],
+        )
+        self.assertEqual(
+            [(item["variable"], item["secret_id"]) for item in findings if item["code"] == "materialization_divergence"],
+            [("EXTRA_TOKEN", "extra_token")],
+        )
+
+    def test_text_doctor_prints_each_materialization_path_and_variable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            instance = self.installation(root, health="ready")
+            self.write_env(instance / "runtime.env", f"PROVIDER_TOKEN={STORED_TOKEN}\n")
+            text = self.doctor(root, instance)
+
+        hermes = root / "home" / ".hermes" / ".env"
+        self.assertIn(f"  file {hermes}: missing", text)
+        self.assertIn(f"  runtime-env {instance / 'runtime.env'}: ready", text)
+        self.assertIn("    PROVIDER_TOKEN: overwrite, value equal", text)
+        self.assertIn(f"  {hermes}: missing [expected by probe:openrouter, secret-catalog]", text)
+        self.assertNotIn(STORED_TOKEN, text)
 
 
 if __name__ == "__main__":
