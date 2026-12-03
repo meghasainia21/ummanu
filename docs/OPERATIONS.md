@@ -971,7 +971,8 @@ unusable with a non-empty catalog, or when the key is wider than `0600`. It rais
 materialize would drop or overwrite with a different value, and once for a live target file it
 cannot read by variable. It raises `credential_file` for each missing or unverifiable expected
 credential file; a missing `file` target raises that finding only, not a `materialization` one.
-Text doctor prints each materialization row with its target, path and variables.
+Text doctor prints each materialization row with its target, path and variables; the secret ids
+appear only in `--json`.
 
 With the production dispatcher enabled, the observer-root repository under the data directory belongs
 to the installation. It is created on the first observer launch, so its absence on a fresh

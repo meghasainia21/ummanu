@@ -1709,12 +1709,10 @@ def print_recovery_inventory(recovery: dict[str, object]) -> None:
                 f"  {row['target']} {row['path']}: {row['state']} - {row['kind']}; {live}, "
                 f"values={row['comparison']}; next: {row['supported_next_action']}"
             )
+            # Secret ids stay in `--json`: code scanning treats a printed id as a logged secret.
             for variable in row["variables"]:
                 value = f", value {variable['value']}" if variable["value"] else ""
-                print(
-                    f"    {variable['variable']} (secret {variable['secret_id']}): "
-                    f"{variable['action']}{value}"
-                )
+                print(f"    {variable['variable']}: {variable['action']}{value}")
     if recovery.get("materialization_error"):
         print(f"materialization targets: {recovery['materialization_error']}")
     credential_files = (

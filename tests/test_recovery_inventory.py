@@ -634,7 +634,7 @@ class PostRestoreDoctorTests(unittest.TestCase):
         hermes = root / "home" / ".hermes" / ".env"
         self.assertIn(f"  file {hermes}: missing", text)
         self.assertIn(f"  runtime-env {instance / 'runtime.env'}: ready", text)
-        self.assertIn("    PROVIDER_TOKEN (secret provider.token): overwrite, value equal", text)
+        self.assertIn("    PROVIDER_TOKEN: overwrite, value equal", text)
         self.assertIn(f"  {hermes}: missing [expected by probe:openrouter, secret-catalog]", text)
         self.assertNotIn(STORED_TOKEN, text)
 
