@@ -46,7 +46,7 @@ from ummanu.dispatch.state import (
     claim_mismatch as _claim_mismatch,
     record_divergence as _record_divergence,
 )
-from ummanu.dispatch.types import HeadLaunchAborted, HostError, OwnershipChanged
+from ummanu.dispatch.types import HeadLaunchAborted, HostError, OwnershipChanged, WorkerBaseSyncRefused
 from ummanu.dispatch.watchdog import (
     head_process_status as _head_process_status,
     reset_idle as _reset_idle,
@@ -269,6 +269,7 @@ def launch_worker_after_claim(
             "pilot_ref": ref,
             "reason": "host bring-up failed",
             **failure.outcome_fields(reason),
+            **({"base_sync": exc.base_sync} if isinstance(exc, WorkerBaseSyncRefused) else {}),
         }
     record.workspace = prepared["workspace"]
     _record_worker_delivery_evidence(record, prepared.get("delivery_evidence"))
@@ -328,6 +329,7 @@ def launch_worker_after_claim(
         "workspace": prepared["workspace"],
         "head": record.head,
         "review_head": record.review_head,
+        **({"base_sync": prepared["base_sync"]} if prepared["base_sync"] else {}),
     }
     if record.preferred_head or record.preferred_review_head:
         # The tick says a head was substituted in the same line that says the card was claimed:
@@ -466,6 +468,11 @@ def bring_up_worker_head(
             payload, records, ref, record, exc, step=step, attempt_id=attempt_id
         )
     return launched, None
+
+
+def base_sync_fields(launched: LaunchedHead) -> dict[str, Any]:
+    """The relaunch outcome's account of the worker branch's lag behind its integration base."""
+    return {"base_sync": launched.base_sync} if launched.base_sync else {}
 
 
 def write_worker_relaunch_intent(
@@ -670,6 +677,7 @@ def _relaunch_headless_worker(
         "candidate_sha": state.get("sha") or "",
         "dirty": state.get("dirty"),
         "headless_since": headless.get("since"),
+        **base_sync_fields(launched),
     }
 
 

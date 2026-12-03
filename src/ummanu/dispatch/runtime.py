@@ -94,6 +94,7 @@ from ummanu.dispatch.tick_telemetry import tick_count, tick_stage, tick_stage_en
 from ummanu.dispatch.types import (
     STOPPED_BY_REPLACEMENT,
     HostError,
+    WorkerBaseSyncRefused,
 )
 from ummanu.dispatch.wait_cards import advance_wait_card as _advance_wait_card
 from ummanu.dispatch.wait_vitality import wait_watchdog as _wait_watchdog
@@ -774,6 +775,7 @@ class DispatcherRuntime:
             "pilot_ref": ref,
             "reason": reason,
             **failure.outcome_fields(blocked_reason),
+            **({"base_sync": error.base_sync} if isinstance(error, WorkerBaseSyncRefused) else {}),
         }
 
 

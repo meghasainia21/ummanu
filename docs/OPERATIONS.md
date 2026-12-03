@@ -2289,7 +2289,9 @@ A card blocked because a head never came up says so. Vocabulary:
 - In the audit: the request id ends in `-infrastructure-blocked`.
 - In the sprint: `budget.uncharged.infrastructure_blocked`; infrastructure outcomes charge no threshold.
 
-`cause=workspace_contract` means the requeued checkout is gone or not the claimed worktree and branch;
+`cause=workspace_contract` means the requeued checkout is gone or not the claimed worktree and branch,
+or its branch lags the integration base and could not be rebased onto it (`base_sync` names the
+conflicting or uncommitted paths; resolve them in the checkout);
 `cause=base_branch_contract` means an integration base the project cannot integrate into or a seed the
 remote lacks. Neither is fixed by relaunching.
 

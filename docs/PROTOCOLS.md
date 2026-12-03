@@ -1150,6 +1150,15 @@ A card names at most two git refs:
 A card with no seed starts from its integration base; a card with neither starts from and lands on
 the project's default branch.
 
+A worker brought up again in its retained checkout (rework, respawn, provider fallback, pause resume,
+or a claim that reuses the checkout) first fetches `origin/<integration base>` and counts the commits
+of it that HEAD lacks. At zero the checkout is not touched. Otherwise a clean worktree is rebased onto
+`origin/<integration base>`, keeping every worker commit, before `TASK.md` is written. The relaunch's
+tick outcome carries `base_sync: {behind: N, action: unchanged|rebased}`. A rebase conflict, or a
+tracked change not committed, aborts the update with HEAD and branch as they were, and no head
+launches: the bring-up fails with cause `workspace_contract`, its reason names the lag and the paths,
+and the outcome carries `base_sync` with `action: refused`, `reason: conflict|dirty` and `paths`.
+
 A successor inherits its predecessor's content, never its branch as a target:
 
     ummanu task create --project <p> --type code --title '<t>' \

@@ -206,6 +206,8 @@ class LaunchedHead:
     delivery_evidence: dict[str, Any] = field(default_factory=dict)
     head_run: dict[str, Any] = field(default_factory=dict)
     fallback_reason: str = ""
+    # A relaunched worker's lag behind its integration base; empty when the host measured none.
+    base_sync: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -443,8 +445,11 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         seed = self.catalog.workspace_seed(project, task)
         workspace = self.restore_workspace(task, worker_id)
         reused = Path(workspace).exists()
+        base_sync: dict[str, Any] = {}
         if reused:
             self._validate_resumable_workspace(task, workspace)
+            if self.mode != "noop":
+                base_sync = self._sync_worker_base(Path(workspace), base, project=project)
             missing_environment = not self._workspace_environment_ready(workspace)
             self._prepare_workspace_environment(workspace, project=project)
             if missing_environment:
@@ -504,13 +509,14 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             "run": launched.run,
             "delivery_evidence": dict(launched.delivery_evidence),
             "head_run": dict(launched.head_run),
+            "base_sync": base_sync,
         }
 
     @lifecycle
     def restart_worker(
         self, task: dict[str, Any], record: DispatcherRecord, *, heartbeat_run_id: str = ""
     ) -> LaunchedHead:
-        """Launch rework in the existing workspace without recreating its branch."""
+        """Relaunch the worker in its existing workspace, rebased first onto a newer integration base."""
         self._require_cleanup_admission(task["ref"])
         self._require_project_available(str(task.get("project") or ""))
         self._refuse_legacy_record(record, "relaunch the worker of")
@@ -524,6 +530,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         self._prepare_workspace_environment(str(workspace), project=str(task["project"]))
         self._require_workspace_environment(str(workspace))
         base = self.catalog.integration_base(task["project"], task.get("workspace", {}).get("base_branch"))
+        base_sync = (
+            {} if self.mode == "noop" else self._sync_worker_base(workspace, base, project=str(task["project"]))
+        )
         self._clear_report_bodies(task["ref"])
         local_run_policy = self._frozen_local_run_policy(
             task, WORKER_ROLE, record.report_generation, record.worker_local_run_snapshot
@@ -541,7 +550,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
                 local_run_policy=local_run_policy,
             ),
         )
-        return self._launch(
+        launched = self._launch(
             str(workspace),
             f"{task['ref']} worker rework",
             record.head,
@@ -555,6 +564,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             heartbeat_run_id=heartbeat_run_id,
             local_run_policy=local_run_policy,
         )
+        return replace(launched, base_sync=base_sync)
 
     def provider_progress(self, task: dict[str, Any], record: DispatcherRecord, kind: str) -> dict[str, str]:
         """Read an opaque provider cursor for this exact role's persisted HeadRun."""

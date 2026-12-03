@@ -37,6 +37,17 @@ class OwnershipChanged(HostError):
     """An unlocked preparation lost admission; preserve the newer board owner."""
 
 
+class WorkerBaseSyncRefused(HostError):
+    """A lagging worker branch could not be brought to its integration base; it was left as it was.
+
+    `base_sync` is the tick's account of the refusal: lag, action, reason and the blocking paths.
+    """
+
+    def __init__(self, message: str, *, base_sync: dict[str, Any], bring_up_cause: str) -> None:
+        super().__init__(message, bring_up_cause=bring_up_cause)
+        self.base_sync = base_sync
+
+
 #: `ummanu.dispatch.launch.CAUSE_WORKSPACE_CONTRACT`, spelled here because `launch` imports this
 #: module: a legacy record is this card's own contract failing, never a host to retry.
 _LEGACY_RECORD_BRING_UP_CAUSE = "workspace_contract"

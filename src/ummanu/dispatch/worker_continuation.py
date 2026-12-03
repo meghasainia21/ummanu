@@ -46,6 +46,7 @@ from ummanu.dispatch.tui import (
 from ummanu.dispatch.types import HostError
 from ummanu.dispatch.watchdog import reset_wait as _reset_wait
 from ummanu.dispatch.worker_launch import (
+    base_sync_fields as _base_sync_fields,
     bring_up_worker_head as _bring_up_worker_head,
     write_worker_relaunch_intent as _write_worker_relaunch_intent,
 )
@@ -1227,7 +1228,14 @@ def _restart_red_worker(
     record.worker_started_at = record.worker_progress_at = time.time()
     records[ref] = record
     runtime.save_records(payload, records)
-    return {"status": "ok", "step": step, "pilot_ref": ref, "attempt_id": attempt_id, "action": action}
+    return {
+        "status": "ok",
+        "step": step,
+        "pilot_ref": ref,
+        "attempt_id": attempt_id,
+        "action": action,
+        **_base_sync_fields(launched),
+    }
 
 
 def _record_worker_continuation(

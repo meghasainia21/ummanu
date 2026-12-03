@@ -704,7 +704,13 @@ class RecordingReviewHost(CommandHostRuntime):
         if label == "workspace Git exclude":
             exclude = self.data_dir / "fixture-git" / "info" / "exclude"
             return subprocess.CompletedProcess(args, 0, stdout=f"{exclude}\n", stderr="")
+        if label == "worker base lag":
+            return subprocess.CompletedProcess(args, 0, stdout="0\n", stderr="")
         return subprocess.CompletedProcess(args, 0, stdout="deadbeefcafe0000\n", stderr="")
+
+    def _remote_git_checked(self, project: str, checkout: str | Path, args: list[str], label: str):
+        self.calls.append(["git", "-C", str(checkout), *args])
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     def pointers(self) -> list[str]:
         """The text of every prompt pointer the backend was handed, in order."""

@@ -20,7 +20,7 @@ from ummanu.dispatch.cleanup import CleanupJournal, CleanupOwner
 from ummanu.dispatch.gate import GateResult
 from ummanu.dispatch.gate_receipt import AcceptedGreenGate, mint_gate_receipt
 from ummanu.dispatch.head_vitality_episode import VitalityEpisode
-from ummanu.dispatch.host import CommandHostRuntime
+from ummanu.dispatch.host import CommandHostRuntime, LaunchedHead
 from ummanu.dispatch.runtime_provenance import RuntimeProvenance
 from ummanu.dispatch.state import DispatcherRecord
 from ummanu.dispatch.types import HostError
@@ -667,15 +667,22 @@ class DispatcherRuntimeIsolationTests(unittest.TestCase):
                     "_require_workspace_environment",
                     side_effect=lambda *args: order.append("require"),
                 ),
+                mock.patch.object(
+                    host,
+                    "_sync_worker_base",
+                    side_effect=lambda *args, **kwargs: order.append("sync") or {"behind": 0, "action": "unchanged"},
+                ),
                 mock.patch.object(host, "_clear_report_bodies"),
                 mock.patch.object(host, "_worker_task_doc", return_value="task\n"),
                 mock.patch.object(
-                    host, "_launch", side_effect=lambda *args, **kwargs: order.append("launch")
+                    host,
+                    "_launch",
+                    side_effect=lambda *args, **kwargs: order.append("launch") or LaunchedHead(handle="run:worker"),
                 ),
             ):
                 host.restart_worker(task, record)
 
-            self.assertEqual(order, ["prepare", "require", "launch"])
+            self.assertEqual(order, ["prepare", "require", "sync", "launch"])
 
     def test_retained_review_prepares_a_missing_pre_upgrade_environment_before_launch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
