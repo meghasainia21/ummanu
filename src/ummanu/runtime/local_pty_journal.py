@@ -163,7 +163,8 @@ def head_run_screen_lines(
     """This run's head screen as text lines, rendered from its supervisor's output buffer.
 
     Read-only (one `status` and one `output` request), rendered with the supervisor's `ScreenModel`
-    at the head's terminal size. Every failure returns `{"state": "unavailable"}`.
+    at the head's terminal size. `settled` is true when the head has no open turn and has printed
+    nothing for its supervisor's quiet window. Every failure returns `{"state": "unavailable"}`.
     """
     from ummanu.runtime.head.local_pty.screen import ScreenModel
 
@@ -178,7 +179,16 @@ def head_run_screen_lines(
         return _turn_unavailable("the head's supervisor did not hand out its output")
     screen = ScreenModel(int(status.get("rows") or 24), int(status.get("cols") or 80))
     screen.feed(bytes(output.get("bytes_data") or b""))
-    return {"state": "observed", "run_id": run_id, "lines": screen.lines()}
+    idle, quiet = status.get("output_idle_seconds"), status.get("quiet_seconds")
+    settled = (
+        status.get("turn_open") is False
+        and isinstance(idle, (int, float))
+        and isinstance(quiet, (int, float))
+        and not isinstance(idle, bool)
+        and not isinstance(quiet, bool)
+        and idle >= quiet > 0
+    )
+    return {"state": "observed", "run_id": run_id, "lines": screen.lines(), "settled": settled}
 
 
 def _turn_reading(path: Path, run_id: str, max_bytes: int) -> dict[str, Any]:

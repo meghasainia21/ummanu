@@ -16,7 +16,8 @@ tick (`wait_vitality.wait_watchdog`):
   only runs while it owes one). Any turn, not only the first: a head that ran into its limit after
   an hour of work is as refused as one refused at launch. For Codex the source is the run's bound
   rollout journal, for Claude the run's bound session transcript and, when no transcript can be
-  bound, the text at the bottom of the idle head's PTY screen.
+  bound, the text at the bottom of the idle head's PTY screen. A head held on its login screen
+  since launch has no turn; its screen counts once it has been quiet for the supervisor's window.
 * **Handling** (`provider_failure_outcome`), in this order: the head's resource is recorded red in
   `resource_health.json` until the reset the provider named (else a bounded backoff, then a fresh
   probe), the head is stopped, the same role is relaunched on the next launchable head of the
@@ -51,6 +52,7 @@ from ummanu.dispatch.watchdog import reset_idle as _reset_idle
 from ummanu.head_health import HeadChoice, failure_status, failure_until, until_text
 from ummanu.runtime.head import HeadRun, HeadRunError
 from ummanu.runtime.provider_errors import (
+    KIND_AUTH,
     ProviderError,
     claude_turn_failure,
     codex_turn_failure,
@@ -154,24 +156,31 @@ _SCREEN_READ_TIMEOUT_SECONDS = 2.0
 def _screen_failure(run: HeadRun, local_pty_root: Path | None, why: str) -> dict[str, Any]:
     """The PTY fallback for a head with no readable transcript or rollout.
 
-    Asked only of a local-pty head whose supervisor journal says a turn is over (idle): the screen
-    of a head still at work answers nothing. The screen itself is read through the local-pty
-    backend, the one module that reaches its substrate.
+    While the supervisor journal says a turn is over (idle), any refusal on the screen counts. A head
+    whose journal names no turn (one held on its login screen since launch) counts only on a login
+    refusal, once it has printed nothing for the supervisor's quiet window. The screen of a head
+    still at work answers nothing.
     """
     from ummanu.runtime.local_pty_head import head_run_screen_lines, head_run_turn_reading
 
     if local_pty_root is None:
         return _unavailable(why or "no session transcript and no PTY to read")
     reading = head_run_turn_reading(local_pty_root, run.run_id)
-    if str(reading.get("state") or "") != "observed":
-        return _unavailable(why or str(reading.get("reason") or "supervisor journal is unavailable"))
-    if reading.get("turn") != "idle":
+    after_turn = str(reading.get("state") or "") == "observed"
+    if after_turn and reading.get("turn") != "idle":
         return _none("the head is not idle after a turn")
+    no_turn = _unavailable(why or str(reading.get("reason") or "supervisor journal is unavailable"))
     screen = head_run_screen_lines(local_pty_root, run.run_id, timeout=_SCREEN_READ_TIMEOUT_SECONDS)
     if str(screen.get("state") or "") != "observed":
+        if not after_turn:
+            return no_turn
         return _unavailable(str(screen.get("reason") or "the head's screen could not be read"))
     failure = screen_turn_failure(screen.get("lines") or [])
-    return _failed(run, failure) if failure is not None else _none()
+    if after_turn:
+        return _failed(run, failure) if failure is not None else _none()
+    if failure is not None and failure.kind == KIND_AUTH and screen.get("settled") is True:
+        return _failed(run, failure)
+    return no_turn
 
 
 def provider_failure_for_persisted_run(run: Any, *, local_pty_root: Path | None = None) -> dict[str, Any]:

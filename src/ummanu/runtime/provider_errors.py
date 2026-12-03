@@ -77,6 +77,7 @@ _PLAN_MARKER = "is not supported when using codex with a chatgpt account"
 CODEX_QUOTA_ERROR_INFOS = frozenset({"usage_limit_exceeded", "insufficient_quota", "quota_exceeded"})
 # Claude Code's own words for an account the API refused, on a line that carries no status code.
 _CLAUDE_AUTH_MARKERS = (
+    "login expired",
     "invalid api key",
     "please run /login",
     "oauth token has expired",

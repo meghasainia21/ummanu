@@ -6,7 +6,6 @@ import shlex
 import sys
 import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -1276,28 +1275,17 @@ def print_board_schema_status(board_schema: dict[str, object] | None) -> None:
 def record_provider_owner_events(report, resources: list[object]) -> int:
     """One `provider_red` notice per provider and UTC day for an `unauthenticated` probe: repeats add nothing.
 
-    Doctor is the writer (issue:1d3d86edba8c2193b93e); the web's lamp only reads recorded health. A
-    dry run records nothing, and an installation without a board store has nowhere to record.
+    The notice and its key are `head_health.record_provider_red`, shared with every resource-health
+    writer. A dry run records nothing, and an installation without a board store has nowhere to record.
     """
-    from ummanu.board import owner_events
-    from ummanu.infra.doctor_provider import PROVIDER_RED_STATES
+    from ummanu.head_health import record_provider_red
 
-    day = datetime.now(UTC).strftime("%Y-%m-%d")
     recorded = 0
     for row in resources:
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or row.get("state") != "unauthenticated":
             continue
-        state = str(row.get("state") or "")
-        meaning = PROVIDER_RED_STATES.get(state)
-        if meaning is None:
-            continue
-        resource = str(row.get("resource") or "")
-        recorded += owner_events.record(
-            owner_events.PROVIDER_RED,
-            None,
-            f"Provider {resource} is {state}: {meaning} ({row.get('reason') or 'no reason recorded'})",
-            f"{owner_events.PROVIDER_RED}:{resource}:{state}:{day}",
-            to=report.instance_path.parent,
+        recorded += record_provider_red(
+            str(row.get("resource") or ""), str(row.get("reason") or ""), to=report.instance_path.parent
         )
     return recorded
 

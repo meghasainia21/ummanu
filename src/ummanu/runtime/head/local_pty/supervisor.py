@@ -984,6 +984,7 @@ class Supervisor:
             # How long the head has printed nothing, since its last output or, if it has printed
             # nothing yet, since this supervisor began: one status answers "is it settled".
             "output_idle_seconds": round(max(0.0, time.monotonic() - self._printed_mono), 3),
+            "quiet_seconds": self.quiet_seconds,
             "dropped_bytes": self._output_dropped,
             "attached": sum(1 for other in self._clients.values() if other.attached),
             "attach_limit": protocol.ATTACH_MAX_CLIENTS,

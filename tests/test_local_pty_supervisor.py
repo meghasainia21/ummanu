@@ -300,6 +300,34 @@ class LocalPtySubstrateTests(unittest.TestCase):
         self.assertTrue(_alive(handle.head_pid), "reading the screen must not disturb the head")
         self.assertEqual(head_run_screen_lines(self.root, "no-such-run")["state"], "unavailable")
 
+    def test_a_head_held_on_its_login_screen_from_launch_is_read_as_refused_once_settled(self) -> None:
+        """No input ever reaches it, so its journal names no turn; its settled screen still answers."""
+        from ummanu.dispatch.provider_failure import provider_failure_for_run
+        from ummanu.runtime.head import HeadRun, HeadSpec, TaskRef
+
+        login = "  Login expired \u00b7 Please run /login"
+        handle = self._start(
+            run_id="login",
+            command=f"{sys.executable} -u -c \"print({login!r}); import time; time.sleep(30)\"",
+        )
+        client = self._client(handle)
+        self._await_output(client, b"Please run /login")
+        self._await(lambda: client.status()["output_idle_seconds"] >= 0.6, message="the head never settled")
+        run = HeadRun(
+            run_id="login",
+            spec=HeadSpec(profile_id="claude-opus", adapter="claude", resource="claude-sub"),
+            workspace=str(self.root),
+            task_ref=TaskRef.card("ummanu-1463"),
+            role="worker",
+        )
+
+        reading = provider_failure_for_run(run, local_pty_root=self.root)
+
+        self.assertFalse(handle.events().of_kind(TURN_STARTED))
+        self.assertEqual(reading["state"], "failed", reading)
+        self.assertEqual((reading["resource"], reading["error"]["kind"]), ("claude-sub", "auth"))
+        self.assertTrue(_alive(handle.head_pid), "reading the screen must not disturb the head")
+
     # -- ownership of the process ----------------------------------------------------------
 
     def test_the_head_gets_its_own_session_and_the_launchers_group_cannot_signal_it(self) -> None:

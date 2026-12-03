@@ -178,7 +178,7 @@ class DispatcherRuntime:
         self.owner = owner
         self.checkpoint = checkpoint
         self.checkpoint_push = checkpoint_push
-        self.head_health = HeadHealth(catalog, data_dir)
+        self.head_health = HeadHealth(catalog, data_dir, owner_events=reader.client)
         # Sprint entities live on their own board, so they need their own reader, not the card one.
         instance = getattr(catalog, "instance", {})
         limits = budget_thresholds(instance if isinstance(instance, dict) else None)

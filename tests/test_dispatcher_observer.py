@@ -31,11 +31,14 @@ from tests.fakes.observer import (
     install_skill_registry,
 )
 from tests.fanout_fixtures import accepted_transport_run
+from tests.login_screen_fixtures import hold_on_login_screen
 from tests.observer_identity import as_observer, bind_observer
+from tests.owner_event_fakes import FakeOwnerEvents
 from tests.production_runtime_fixtures import registered_production_runtime
 from tests.retired_board import LEGACY_ENV, legacy_runtime_lines
 from tests.sprint_close_fixtures import close_decisions, settle_dispatcher_work
 from tests.sql_backend_fixtures import card_store
+from ummanu.board import owner_events
 from ummanu.board.sprint_read import BUDGET_UNCHARGED_INFRASTRUCTURE
 from ummanu.board.sql_audit import SqlTaskAudit
 from ummanu.board.sql_cards import BOARD_ID
@@ -75,6 +78,7 @@ from ummanu.dispatch.production import (
     _production_claim_ready,
     _reconcile_sprint_budget,
 )
+from ummanu.dispatch.provider_failure import provider_failure_for_persisted_run
 from ummanu.dispatch.runtime import DispatcherRuntime
 from ummanu.dispatch.state import DispatcherRecord
 from ummanu.dispatch.tui import (
@@ -862,6 +866,53 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
         after = self.runtime.production_tick()
         self.assertNotIn("observer-stopped", [row["action"] for row in self.actions(after)])
         self.assertEqual(self.observers()["sprint:1"].fallback_head, "claude-opus")
+
+    def test_an_observer_held_on_its_login_screen_from_launch_is_replaced_on_the_other_family(self) -> None:
+        """The launch carried no batch and the head never took a turn: nothing is pending to wake it.
+
+        Its screen is read by the real provider-failure reader over the run's supervisor journal.
+        """
+        self.catalog.profiles["codex-observer"]["fallback"] = ["claude-opus"]
+        events = FakeOwnerEvents()
+        self.board.owner_events = events
+        self.open_sprint()
+        self.board.save_metadata(12, sprint_ref="sprint:1")
+        launched = self.runtime.production_tick()
+        self.assertEqual([row["action"] for row in self.actions(launched)], ["observer-launched"])
+        first_run = str(self.observers()["sprint:1"].head_run.get("run_id") or "")
+        self.assertTrue(first_run)
+        root = self.data_dir / "heads"
+        hold_on_login_screen(self, root, first_run)
+        self.host.observer_provider_failure = lambda record: (  # type: ignore[attr-defined]
+            provider_failure_for_persisted_run(record.head_run, local_pty_root=root)
+        )
+        preflighted: list[str] = []
+
+        def preflight(head, *, role, workspace, task_ref, pid_file, run_id):
+            preflighted.append(head)
+            spec = HeadSpec.from_profile(head, self.catalog.head_profile(head))
+            return HeadRun(
+                run_id=run_id, spec=spec, workspace=workspace, task_ref=task_ref, role=role, pid_file=pid_file
+            )
+
+        self.host.preflight_codex_run = preflight  # type: ignore[attr-defined]
+
+        replaced = self.runtime.production_tick()
+
+        self.assertEqual(
+            [row["action"] for row in self.actions(replaced)], ["observer-relaunched"], self.actions(replaced)
+        )
+        record = self.observers()["sprint:1"]
+        self.assertEqual((record.head, record.fallback_head), ("codex-observer", "claude-opus"))
+        self.assertNotEqual(record.head_run.get("run_id"), first_run)
+        self.assertEqual(preflighted, ["claude-opus"])
+        self.assertEqual(self.runtime.head_health.check("codex-observer").status, "unauthenticated")
+        self.assertEqual(
+            [event.dedup_key.rsplit(":", 1)[0] for event in events.of_kind(owner_events.PROVIDER_RED)],
+            ["provider_red:openai-sub:unauthenticated"],
+        )
+        after = self.runtime.production_tick()
+        self.assertNotIn("observer-relaunched", [row["action"] for row in self.actions(after)])
 
     def test_the_rotation_carries_the_epoch_of_its_judgement_and_not_one_read_at_the_stop(
         self,

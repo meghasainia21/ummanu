@@ -860,7 +860,7 @@ rule as CHECKs.
 | `sprint_closed` | `notice` | `SprintWriter.close`, after the close commits | the sprint | `sprint_closed:<sprint>:<close event id>` |
 | `sprint_stopped` | `notice` | `SprintWriter` in the budget charge that reached the hard limit (the dispatcher's budget pass), in its transaction | the sprint | `sprint_stopped:<sprint>:<charge request id>` |
 | `sprint_stalled` | `stall` | the dispatcher tick's stall step (`dispatch/sprint_stall.py`), below | the sprint | `sprint_stalled:<sprint>:<last movement time>` |
-| `provider_red` | `notice` | `ummanu doctor` (not `--dry-run`): a resource probe `unauthenticated` (expired key or missing login); the other non-ready verdicts are transient or covered by the cross-family fallback and write nothing | none | `provider_red:<resource>:<state>:<UTC day>` |
+| `provider_red` | `notice` | `HeadHealth`, the resource-health writer, whenever it writes a resource `unauthenticated` (expired key or missing login): the dispatcher's probe, a provider failure of a worker's, reviewer's or observer's turn, and a PO turn's refusal; and `ummanu doctor` (not `--dry-run`) for an `unauthenticated` probe. The other non-ready verdicts are transient or covered by the cross-family fallback and write nothing | none | `provider_red:<resource>:unauthenticated:<UTC day>`, so a resource raises one per UTC day whichever writer found it |
 
 A Blocked card, a card handed to the PO, a failed PO turn, a dead head, a sprint budget signal, an
 after-merge or e2e budget outcome and a delegated card's returned result write no owner event: the
@@ -1343,10 +1343,13 @@ Sources, read from the role's exact HeadRun, never from the workspace at large:
   (`apiErrorStatus`, typed `error`) that is the transcript's last user/assistant record. When no
   transcript can be bound, the bottom of the head's PTY screen is read instead, only while the
   supervisor journal says the head is idle, and only a line in the CLI's own refusal shape counts:
-  anchored at the line start after the CLI's error glyph, an `API Error`, an auth marker, or a spent
+  anchored at the line start after the CLI's error glyph, an `API Error`, an auth marker ("Login
+  expired", "Please run /login", "OAuth token has expired", "Invalid API key"), or a spent
   quota in the refusal wording with its reset ("try again at/in", "resets"). A warning ("Approaching
   your 5-hour usage limit", "Heads up, you have less than 10% of your weekly limit left"), agent prose or
-  tool output that mentions a limit is never a refusal.
+  tool output that mentions a limit is never a refusal. A head held on its login screen since launch
+  has no turn in its journal: its screen counts on an auth marker alone, once the supervisor's status
+  reports no open turn and no output for its own quiet window (`quiet_seconds`).
 - PO turns: the CLI's own output (`po.runner.po_provider_error`): Claude's `is_error` result object,
   Codex's `error`/`turn.failed` events, then the stderr tail.
 
@@ -1357,7 +1360,8 @@ report or a verdict ends it.
 the tick that first observes the turn's end acts on it, without waiting for any stall timer, and no
 `{kind}-stall-suspected`, `{kind}-respawned`, report nudge or stall escalation is produced for that head.
 From the error to the relaunch takes one tick. An observer is asked in its wake path, before any nudge
-or ceiling; a standing automation at the start of its next tick.
+or ceiling, and on every tick its live head has nothing pending, so one refused from launch is replaced
+with no batch; a standing automation at the start of its next tick.
 
 **On detection, in this order:**
 
@@ -1367,7 +1371,8 @@ or ceiling; a standing automation at the start of its next tick.
    reset the provider named, else a bounded backoff (`QUOTA_BACKOFF_SECONDS`, 1 h;
    `PROVIDER_FAILURE_BACKOFF_SECONDS`, 15 min). Until then no probe runs over it: a cheap `ping` is no
    proof there is quota for real work. Past it, a fresh probe decides. The `openai-sub` and `claude-sub`
-   probes read a spent quota as `status=exhausted` with its reset, too.
+   probes read a spent quota as `status=exhausted` with its reset, too. An `unauthenticated` record
+   raises the owner's `provider_red` notice ([Owner events](#owner-events-and-the-bell)).
 2. The head is stopped (reviewer: initiator `provider-failure`; worker: the confirmed replacement stop).
 3. The same role is relaunched at once on the next launchable head of its chain: `resolve_head_chain`
    from the card's head override (`head_override` / `review_head_override`), else the role default, with
@@ -1432,7 +1437,7 @@ others. `TA_PROBE_TIMEOUT_S` moves the default and `TA_PROBE_TIMEOUT_S_<RESOURCE
 as `_`, e.g. `TA_PROBE_TIMEOUT_S_OPENAI_SUB`) sets one resource. The outer timeout around the probe
 command (`head_health.probe_timeout_seconds`) is the inner one plus 10 s, so the inner classifier always
 answers first. `ummanu doctor` shows `timed_out` like the other non-ready statuses: a
-`resource_readiness` finding and a `provider_red` owner event.
+`resource_readiness` finding.
 
 ### A settled head is not a delivered prompt
 

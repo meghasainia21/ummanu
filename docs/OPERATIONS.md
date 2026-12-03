@@ -1003,9 +1003,8 @@ Timer-started oneshot units are neither required enabled nor active; their state
 reported. No unit outside the installation's own is expected or probed; before A20 step 9 the
 host-owned Orca unit was ([Head runtime](HEAD_RUNTIME.md)).
 
-Doctor is also the writer of the owner's `provider_red` events ([Owner events](#owner-events)): a
-resource whose probe verdict is `unauthenticated` puts one notice on the bell per resource and UTC day;
-the other non-ready verdicts write nothing. `--dry-run` writes none; nothing else of doctor
+Doctor also writes the owner's `provider_red` notice for a resource whose probe verdict is
+`unauthenticated` ([Owner events](#owner-events)); `--dry-run` writes none, and nothing else of doctor
 writes anything.
 
 ## Owner events
@@ -1036,7 +1035,7 @@ What each kind means:
 | `sprint_stalled` | stalled | an open sprint's cards and decisions have not moved for 30 minutes; the text names its open cards and their states, Blocked cards, ready-skip reasons and the observer's record | look at the sprint and its observer; it is marked read when the sprint moves again or leaves open |
 | `po_session_moved_account` | needs the owner | a PO turn left an account: it moved to another account of its CLI (the text names both resources, the hold's end and whether the conversation continued), or to the other CLI after an auth, plan or quota refusal (the text names the picked and running heads); or a refused turn failed because no PO account is ready (the text names every account and its reset time) | fix the login or the subscription; a session moved to the other CLI stays there |
 | `po_session_moved` | notice | a PO session moved to the other CLI after any other provider refusal | read the session on `/po` |
-| `provider_red` | notice | doctor found a provider's key expired or its login missing | renew the login or the plan |
+| `provider_red` | notice | a provider's key expired or its login is missing, found by doctor, a probe, a head stuck on its login screen or a refused turn; one per resource and UTC day | renew the login or the plan |
 
 Rows of kinds earlier releases wrote (`card_waits_for_person`, `e2e_budget_spent`, `e2e_after_merge`,
 `budget_signal`, `observer_dead`, `head_dead`, `po_turn_failed`, `delegated_card_settled`) stay listed

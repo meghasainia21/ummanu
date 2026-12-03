@@ -9,10 +9,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import ClassVar
 from unittest import mock
 
+from tests.owner_event_fakes import FakeOwnerEvents
 from ummanu import head_health
+from ummanu.board import owner_events
 from ummanu.head_health import HeadHealth, HeadReadiness, resolve_head_chain
 
 
@@ -94,6 +97,52 @@ class HeadHealthTests(unittest.TestCase):
 
         self.assertEqual(result.status, head_health.PROBE_TIMED_OUT)
         self.assertFalse(result.launch_allowed)
+
+
+class ProviderRedNoticeTests(unittest.TestCase):
+    """Every `unauthenticated` write of the resource-health writer tells the owner once a day."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.data_dir = Path(tmp.name)
+        self.events = FakeOwnerEvents()
+        self.health = HeadHealth(Catalog(), self.data_dir, owner_events=self.events)
+
+    def notices(self) -> list[tuple[str, str]]:
+        return sorted(
+            (event.dedup_key.rsplit(":", 1)[0], event.text)
+            for event in self.events.of_kind(owner_events.PROVIDER_RED)
+        )
+
+    def test_two_recordings_of_one_resource_in_a_day_are_one_notice_and_another_resource_its_own(self) -> None:
+        self.health.record("claude-sub", "unauthenticated", "provider error in a turn of worker head claude-opus")
+        self.health.record("claude-sub", "unauthenticated", "provider error in a turn of observer head claude-opus")
+        self.health.record("openai-sub", "unauthenticated", "provider error in a turn of reviewer head codex")
+        self.health.record("openrouter", "exhausted", "weekly limit")
+
+        keys = [key for key, _text in self.notices()]
+        self.assertEqual(keys, ["provider_red:claude-sub:unauthenticated", "provider_red:openai-sub:unauthenticated"])
+        self.assertIn("worker head claude-opus", self.notices()[0][1])
+
+    def test_a_probe_that_finds_the_login_expired_tells_the_owner(self) -> None:
+        failed = subprocess.CompletedProcess("probe", 1, "", "Login expired. Please run /login")
+        with mock.patch("ummanu.head_health._proc.run_isolated", return_value=failed):
+            self.assertEqual(self.health.check("claude-sub").status, "unauthenticated")
+
+        self.assertEqual([key for key, _text in self.notices()], ["provider_red:claude-sub:unauthenticated"])
+
+    def test_doctor_writes_no_second_notice_for_a_resource_a_head_already_reported(self) -> None:
+        from ummanu import cli
+
+        self.health.record("claude-sub", "unauthenticated", "provider error in a turn of worker head claude-opus")
+        (self.data_dir / "board-store.env").write_text("", encoding="utf-8")
+        report = SimpleNamespace(instance_path=self.data_dir / "instance.yaml")
+        rows = [{"resource": "claude-sub", "state": "unauthenticated", "reason": "resource authentication failed"}]
+        with mock.patch.object(owner_events.OwnerEventStore, "for_instance", return_value=self.events):
+            self.assertEqual(cli.record_provider_owner_events(report, rows), 0)
+
+        self.assertEqual(len(self.notices()), 1)
 
 
 # The registry the walk below reads: two families, each head naming the other family's counterpart,
