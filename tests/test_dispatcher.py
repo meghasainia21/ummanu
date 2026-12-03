@@ -730,16 +730,34 @@ class DispatcherRuntimeTests(DispatcherRuntimeFixture, unittest.TestCase):
         self.assertNotIn("attempt_id", payload)
         self.assertNotIn("attempts", payload)
 
-    def test_unknown_probe_does_not_block_worker_launch(self) -> None:
+    def test_an_unknown_worker_resource_claims_the_card_on_the_next_head(self) -> None:
         self.start_dispatcher()
-        self.runtime.head_readiness = lambda _head: HeadReadiness(
-            "openai-sub", "unknown", "probe timed out", 1.0
+        self.chained_heads()
+        self.runtime.head_readiness = self.readiness_by_resource(
+            {"openai-sub": ("unknown", "probe returned an unclassified failure")}
         )
 
         result = self.tick()
 
-        self.assertEqual(result["step"], "claim")
+        self.assertEqual(result["head"], "claude-opus")
+        self.assertEqual(self.reader.show("ummanu-510")["state"], "in_progress")
         self.assertIn("prepare_worker", self.host.calls)
+
+    def test_an_all_unknown_worker_chain_leaves_the_card_in_ready(self) -> None:
+        self.start_dispatcher()
+        self.chained_heads()
+        unknown = ("unknown", "probe returned an unclassified failure")
+        self.runtime.head_readiness = self.readiness_by_resource({"openai-sub": unknown, "claude-sub": unknown})
+
+        result = self.tick()
+
+        self.assertEqual(result["action"], "resource-not-ready")
+        self.assertEqual(self.reader.show("ummanu-510")["state"], "ready")
+        self.assertNotIn("prepare_worker", self.host.calls)
+        self.assertEqual(
+            [entry["head"] for entry in result["failover"]["worker"]["rejected"]],
+            ["codex", "claude-opus"],
+        )
 
     def test_unavailable_reviewer_resource_does_not_launch_reviewer(self) -> None:
         record = DispatcherRecord(
@@ -1040,7 +1058,7 @@ class DispatcherRuntimeTests(DispatcherRuntimeFixture, unittest.TestCase):
     def test_a_chain_entry_that_left_the_registry_is_not_launched(self) -> None:
         """A canon may name a profile that a later edit removed. The walk drops it rather than
         pinning the claim to a head nothing can start: an unknown head has no resource to probe,
-        and its readiness reads `unknown`, which is launch-allowed."""
+        so the walk rejects it as `missing` before asking its readiness."""
         self.start_dispatcher()
         self.catalog.profiles["codex"] = dict(
             self.catalog.profiles["codex"], fallback=["claude-retired", "claude-opus"]
@@ -6643,18 +6661,18 @@ class DispatcherRuntimeTests(DispatcherRuntimeFixture, unittest.TestCase):
         """A card can pin its own worker/reviewer head. The resolved pair is written to the board
         at claim and re-read on adoption, so a lost override shows up as a claim divergence."""
         self.start_dispatcher()
-        self.board.save_metadata(12, {"head": "claude", "review_head": "claude-reviewer"})
+        self.board.save_metadata(12, {"head": "claude-opus", "review_head": "claude-default"})
 
         self.tick()
 
         routing = self.reader.show("ummanu-510")["routing"]
-        self.assertEqual(routing["resolved_worker_head"], "claude")
-        self.assertEqual(routing["resolved_review_head"], "claude-reviewer")
+        self.assertEqual(routing["resolved_worker_head"], "claude-opus")
+        self.assertEqual(routing["resolved_review_head"], "claude-default")
         record = self.runtime.production_state.records(self.runtime.production_state.load())[
             "ummanu-510"
         ]
-        self.assertEqual(record.head, "claude")
-        self.assertEqual(record.review_head, "claude-reviewer")
+        self.assertEqual(record.head, "claude-opus")
+        self.assertEqual(record.review_head, "claude-default")
 
     def routing_history(self) -> list:
         return routing_attempts(task_audit_for(self.board).events("ummanu-510", kind="routing"))

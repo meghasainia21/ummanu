@@ -382,9 +382,10 @@ class FakeCatalog:
             "claude-opus": {"adapter": "claude", "model": "opus", "resource": "claude-sub"},
             "claude-default": {"adapter": "claude", "resource": "claude-sub"},
         }
+        # Every installed resource names a probe; this one answers healthy at once.
         self.resources = {
-            "openai-sub": {"account": "openai-subscription"},
-            "claude-sub": {"account": "claude-subscription"},
+            "openai-sub": {"account": "openai-subscription", "probe": "true"},
+            "claude-sub": {"account": "claude-subscription", "probe": "true"},
         }
         self.profiles["codex-observer"] = {
             "adapter": "codex",
@@ -487,6 +488,11 @@ class FakeCatalog:
         if head not in self.profiles:
             raise HostError(f"unknown head {head!r}")
         return self.profiles[head]
+
+    def resource(self, resource: str) -> dict:
+        if resource not in self.resources:
+            raise HostError(f"unknown head resource {resource!r}")
+        return self.resources[resource]
 
     def head_fallback(self, head: str) -> list[str]:
         # Same rule as InstanceCatalog: the chain is whatever the registry writes down, and an

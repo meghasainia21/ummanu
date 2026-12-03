@@ -195,9 +195,9 @@ class StandingHeadReadinessTests(unittest.TestCase):
         self.plant(claude_sub="unavailable", openai_sub="ready")
         self.assertEqual(dispatch._resolve_launch("steward", snapshot=self.snapshot).profile, "codex")
 
-    def test_an_unknown_resource_keeps_the_preferred_head(self) -> None:
+    def test_an_unknown_resource_resolves_down_its_chain(self) -> None:
         self.plant(claude_sub="unknown", openai_sub="ready")
-        self.assertEqual(dispatch._resolve_launch("steward", snapshot=self.snapshot).profile, "claude-high")
+        self.assertEqual(dispatch._resolve_launch("steward", snapshot=self.snapshot).profile, "codex")
 
     def test_nothing_launchable_keeps_the_preferred_head(self) -> None:
         """As before: an all-red chain still launches the preferred profile rather than none."""

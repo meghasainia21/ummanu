@@ -45,7 +45,7 @@ an uninstalled checkout by accident. Packaging, scripts, docs, examples and test
   resource's `probe` command, classifies it (`ready`, `unknown`, `probe_broken`, `unauthenticated`,
   `exhausted`, `unavailable`) and caches it in `<data_dir>/dispatcher/resource_health.json` for
   300 s. The card dispatcher and the background agents' head resolution read that one cache; a
-  head is launchable when its status is `ready` or `unknown`. The shipped registry's probes are `python3 -P -m ummanu.runtime.resource_probe --resource <id>` (`claude-sub`,
+  head is launchable only when its status is `ready` (docs/PROTOCOLS.md "Resource probe statuses"). The shipped registry's probes are `python3 -P -m ummanu.runtime.resource_probe --resource <id>` (`claude-sub`,
   `openai-sub`; the module also probes `openrouter` for a registry that declares it): one cheap provider call, exit 0 healthy, 1 failed with one scrubbed
   reason line on stderr, 2 for an id it has no probe for. It writes nothing.
 - `src/ummanu/runtime` holds the head-runtime utilities both the pipeline and the background
