@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ummanu._fsutil import fsync_directory
-from ummanu.head_health import HeadHealth, failure_status, failure_until, until_text
+from ummanu.head_health import HeadHealth, HeadReadiness, failure_status, failure_until, until_text
 from ummanu.head_registry import HeadRegistryConfigError, installed_pair
 from ummanu.po import PO_REQUEST_ENV, PO_SESSION_ENV
 from ummanu.po.models import DEFAULT_EFFORTS, EffortRefused, require_explicit_effort
@@ -56,6 +56,8 @@ from ummanu.runtime.heads import HeadRegistryError, Registry, load_registry
 from ummanu.runtime.procfs import STARTTIME, proc_stat_fields
 from ummanu.runtime.provider_errors import (
     CODEX_QUOTA_ERROR_INFOS,
+    KIND_AUTH,
+    KIND_PLAN,
     KIND_QUOTA,
     ProviderError,
     classify_provider_error,
@@ -83,6 +85,8 @@ STOP_JOIN_SECONDS = 10.0
 CLAUDE_SESSION_IN_USE = "is already in use"
 # The resource each PO CLI draws on when the head registry names none for it.
 DEFAULT_CLI_RESOURCES = {"claude": "claude-sub", "codex": "openai-sub"}
+# Refusals of the account itself: only the owner can renew its login, plan or quota.
+ACCOUNT_FAILURE_KINDS = frozenset({KIND_AUTH, KIND_PLAN, KIND_QUOTA})
 # How much of a session's feed a turn carried over to the other CLI is given as its context.
 FALLBACK_CONTEXT_ENTRIES = 24
 FALLBACK_CONTEXT_BYTES = 24_000
@@ -251,6 +255,44 @@ class TurnFiles:
     last_message: Path
 
 
+@dataclass(frozen=True)
+class PoAccount:
+    """One login a PO CLI runs a turn on: the registry resource held red for it and, for claude, the
+    settings file that selects it (None: the runtime user's own login)."""
+
+    resource: str
+    claude_settings: str | None = None
+
+
+@dataclass(frozen=True)
+class TurnMove:
+    """A PO turn taken off the account `left` onto `joined`, of the same CLI or of the other one.
+
+    `failure` is the provider's refusal, or None when `left` was held red before the turn launched;
+    `until` is when `left` comes back (0.0: unknown). `fresh`: the turn starts a new conversation.
+    """
+
+    picked: Session
+    running: Session
+    seq: int
+    left: str
+    joined: str
+    why: str
+    failure: ProviderError | None
+    until: float
+    fresh: bool
+
+
+@dataclass(frozen=True)
+class _Prepared:
+    session: Session
+    account: PoAccount
+    argv: list[str]
+    files: TurnFiles
+    # The CLI's first account's red verdict when this turn passes that account over.
+    passed: HeadReadiness | None = None
+
+
 @dataclass
 class _Live:
     process: Any
@@ -314,14 +356,17 @@ class PoRunner:
         turn_launcher: Callable[..., Any] | None = None,
         scope_owner_unit: str = "ummanu-po.service",
         fallback_choice: Callable[[Session], tuple[str, str, str] | None] | None = None,
-        on_fallback: Callable[[Session, Session, int, ProviderError], None] | None = None,
+        on_move: Callable[[TurnMove], None] | None = None,
+        on_no_account: Callable[[Session, int, dict[str, HeadReadiness]], None] | None = None,
     ) -> None:
         self.store = store
-        # The CLI, model and effort a session falls over to when its own provider refuses a turn
-        # (ummanu-108): the PO service answers from `po.models`; None keeps the turn failed.
+        # The CLI, model and effort a session falls over to when no other account of its own CLI is
+        # ready: the PO service answers from `po.models`; None keeps a refused turn where it is.
         self.fallback_choice = fallback_choice
-        # Told (picked session, running session, seq, provider error) once a turn moved to the other CLI.
-        self.on_fallback = on_fallback
+        self.on_move = on_move
+        # Told (session, seq, every account resource the turn could use with its red verdict) when a
+        # refused turn fails because none of them is ready.
+        self.on_no_account = on_no_account
         # What a new session's effort is checked against unless its create passes its own list.
         self.efforts: Mapping[str, tuple[str, ...]] = (
             dict(efforts) if efforts is not None else DEFAULT_EFFORTS
@@ -574,8 +619,10 @@ class PoRunner:
             last_message=directory / f"{stem}.last-message",
         )
 
-    def argv(self, session: Session, files: TurnFiles, *, established: bool = False) -> list[str]:
-        """One turn's command. `established`: a Claude conversation is known to exist under its id."""
+    def argv(
+        self, session: Session, files: TurnFiles, account: PoAccount, *, established: bool = False
+    ) -> list[str]:
+        """One turn's command on `account`. `established`: a Claude conversation is known to exist under its id."""
         executable = self.executables[session.cli]
         if session.cli == "claude":
             assert session.cli_session_id is not None
@@ -584,6 +631,7 @@ class PoRunner:
                 "-p",
                 "--output-format",
                 "json",
+                *(["--settings", account.claude_settings] if account.claude_settings else []),
                 "--model",
                 session.model,
                 *self._effort_options(session),
@@ -676,8 +724,8 @@ class PoRunner:
             raise
         self._run(session_id, seq, prepared)
 
-    def _prepare(self, session_id: str, seq: int, text: str) -> tuple[Session, list[str], TurnFiles]:
-        """Everything a launch needs, read and written before anything is launched: session, argv, prompt."""
+    def _prepare(self, session_id: str, seq: int, text: str) -> _Prepared:
+        """Everything a launch needs, read and written before anything is launched: session, account, argv, prompt."""
         files = self.files(session_id, seq)
         # Read after the claim: the previous turn may have recorded Codex's thread id.
         session = self.store.session(session_id)
@@ -689,19 +737,20 @@ class PoRunner:
             )
         else:
             established, text = restored
-        argv = self.argv(session, files, established=established)
+        account, passed = self._launch_account(session.cli)
+        argv = self.argv(session, files, account, established=established)
         files.directory.mkdir(parents=True, exist_ok=True)
         files.prompt.write_text(text, encoding="utf-8")
-        return session, argv, files
+        return _Prepared(session, account, argv, files, passed)
 
-    def _run(self, session_id: str, seq: int, prepared: tuple[Session, list[str], TurnFiles]) -> None:
+    def _run(self, session_id: str, seq: int, prepared: _Prepared) -> None:
         """Launch a prepared turn and start its waiter; any failure settles it `failed` (`_abandon`)."""
-        session, argv, files = prepared
-        process = self._launch(session, seq, argv, files)
+        process = self._launch(prepared.session, seq, prepared.argv, prepared.files)
         try:
             thread = threading.Thread(
                 target=self._wait,
-                args=(session, seq, process, argv, files),
+                args=(prepared.session, seq, process, prepared.argv, prepared.files, prepared.account,
+                      prepared.passed),
                 name=f"po-turn-{session_id}-{seq}",
                 daemon=True,
             )
@@ -971,20 +1020,32 @@ class PoRunner:
         process: Any,
         argv: list[str],
         files: TurnFiles,
+        account: PoAccount,
+        passed: HeadReadiness | None = None,
     ) -> None:
+        """Settle a launched turn; `passed` is the red verdict of the CLI's own account it skipped."""
         try:
+            if passed is not None:
+                self._moved(TurnMove(
+                    session, session, seq, passed.resource, account.resource,
+                    f"is held {passed.status}: {passed.reason}", None, passed.until, fresh=False,
+                ))
             code = process.wait()
-            relaunched = self._resume_instead(session, seq, code, argv, files)
+            relaunched = self._resume_instead(session, account, seq, code, argv, files)
             if relaunched is not None:
                 code = relaunched.wait()
             final_process = relaunched if relaunched is not None else process
             offset = 0
-            fallen = self._fall_over(session, seq, code, files)
-            if fallen is not None:
-                session, final_process, offset = fallen
+            tried = {account.resource}
+            prompt: str | None = None
+            # Each move leaves a resource tried and red, so the walk ends within the registry's accounts.
+            while True:
+                fallen = self._fall_over(session, account, seq, code, files, offset, tried, prompt)
+                if fallen is None:
+                    break
+                session, account, final_process, offset, prompt = fallen
+                tried.add(account.resource)
                 code = final_process.wait()
-                # The replacement's own refusal is recorded too; the turn then settles failed.
-                self._provider_failure(session, code, files, offset=offset, record=True)
             self._settle(
                 session, seq, code, files,
                 head_loss_reason=getattr(final_process, "head_loss_reason", None), offset=offset,
@@ -1022,7 +1083,7 @@ class PoRunner:
             return len(self._live)
 
     def _resume_instead(
-        self, session: Session, seq: int, code: int, argv: list[str], files: TurnFiles
+        self, session: Session, account: PoAccount, seq: int, code: int, argv: list[str], files: TurnFiles
     ) -> Any | None:
         """Retry the same Claude turn with --resume only for an existing-session-id refusal.
 
@@ -1039,7 +1100,7 @@ class PoRunner:
                 return None
             if self._pending_outcome(session.session_id, seq) is not None:
                 return None
-            process = self._launch(session, seq, self.argv(session, files, established=True), files)
+            process = self._launch(session, seq, self.argv(session, files, account, established=True), files)
             live = self._live.get((session.session_id, seq))
             if live is not None:
                 live.process = process
@@ -1088,21 +1149,42 @@ class PoRunner:
                     outcome["restore_native_id"] = native
                 self._terminal(session.session_id, seq, outcome)
 
-    # --- provider fallback (ummanu-108) -------------------------------------------------------
+    # --- provider fallback ---------------------------------------------------------------------
 
-    def cli_resource(self, cli: str) -> str:
-        """The resource a CLI's PO turns draw on: the registry's, else the product's default."""
+    def accounts(self, cli: str) -> list[PoAccount]:
+        """The accounts a CLI's PO turns may run on, its own first.
+
+        Its own is the first resource its registry profiles name; another resource counts only when a
+        profile reaches it through its own `claude_settings` login. No profile: the product's default.
+        """
+        found: dict[str, PoAccount] = {}
         for spec in self.head_specs.values():
-            if spec.adapter == cli and spec.resource:
-                return spec.resource
-        return DEFAULT_CLI_RESOURCES.get(cli, "")
+            if spec.adapter != cli or not spec.resource or spec.resource in found:
+                continue
+            if not found or spec.claude_settings:
+                found[spec.resource] = PoAccount(spec.resource, spec.claude_settings)
+        return list(found.values()) or [PoAccount(DEFAULT_CLI_RESOURCES[cli])]
+
+    def _launch_account(self, cli: str) -> tuple[PoAccount, HeadReadiness | None]:
+        """The CLI's first account not held red, with its own account's red verdict when that one is
+        passed over; its own account when every one is held red."""
+        accounts = self.accounts(cli)
+        red = HeadHealth(None, self.data_dir).red_resources()
+        ready = next((account for account in accounts if account.resource not in red), accounts[0])
+        return ready, (None if ready == accounts[0] else red[accounts[0].resource])
+
+    def _ready_account(self, cli: str, tried: set[str]) -> PoAccount | None:
+        red = HeadHealth(None, self.data_dir).red_resources()
+        return next(
+            (account for account in self.accounts(cli) if account.resource not in tried | red.keys()), None
+        )
 
     def _provider_failure(
-        self, session: Session, code: int, files: TurnFiles, *, offset: int = 0, record: bool = False
+        self, session: Session, account: PoAccount, code: int, files: TurnFiles, *, offset: int = 0
     ) -> ProviderError | None:
         """Read provider refusal from failed-turn output, or None.
 
-        With record, mark the resource red until its reset or bounded backoff.
+        A refusal marks `account`'s resource red until its reset or bounded backoff.
         """
         try:
             stdout = files.stdout.read_bytes()[offset:].decode("utf-8", errors="replace")
@@ -1115,8 +1197,8 @@ class PoRunner:
         if code == 0 and answer is not None:
             return None
         failure = po_provider_error(session.cli, stdout, self._stderr_tail(files))
-        if failure is not None and record:
-            resource = self.cli_resource(session.cli)
+        if failure is not None:
+            resource = account.resource
             now = time.time()
             try:
                 HeadHealth(None, self.data_dir).record(
@@ -1130,51 +1212,51 @@ class PoRunner:
                 print(f"ummanu po: could not record {resource} red: {type(exc).__name__}: {exc}", file=sys.stderr)
         return failure
 
-    def _fall_over(self, session: Session, seq: int, code: int, files: TurnFiles) -> tuple[Session, Any, int] | None:
-        """Retry a provider-refused turn on fallback_choice CLI/model/effort in a fresh conversation.
+    def _fall_over(
+        self, session: Session, account: PoAccount, seq: int, code: int, files: TurnFiles, offset: int,
+        tried: set[str], prompt: str | None,
+    ) -> tuple[Session, PoAccount, Any, int, str] | None:
+        """Retry a provider-refused turn in a fresh conversation prefixed with the session's recent feed.
 
-        Prefix the same prompt with recent durable feed. Return session, process and replacement
-        stdout offset, or None when fallback is unavailable.
+        Another ready account of the same CLI comes first when the refusal is the account's or its
+        resource was already held red; then fallback_choice's CLI. `prompt` is the turn's own input,
+        None to read it from the prompt file. Return session, account, process, replacement stdout
+        offset and input, or None when the turn stays where it is.
         """
         if self.fallback_choice is None:
             return None
         if self.restored_contexts.context(session.session_id) is not None:
             return None
-        failure = self._provider_failure(session, code, files, record=True)
+        already = HeadHealth(None, self.data_dir).red_resources()
+        failure = self._provider_failure(session, account, code, files, offset=offset)
         if failure is None:
             return None
         choice = self.fallback_choice(session)
-        if choice is None or choice[0] == session.cli:
+        other = choice if choice is not None and choice[0] != session.cli else None
+        refused = (
+            f"turn {session.session_id}/{seq} refused by {session.cli} on {account.resource} ({failure.summary})"
+        )
+        target: tuple[str, str, str, PoAccount] | None = None
+        if failure.kind in ACCOUNT_FAILURE_KINDS or account.resource in already:
+            same = self._ready_account(session.cli, tried)
+            if same is not None:
+                target = (session.cli, session.model, session.effort, same)
+        if target is None and other is not None:
+            target = self._other_cli(other, tried, refused)
+        if target is None:
+            self._no_account(session, seq, (session.cli, *(other[:1] if other else ())))
             return None
-        cli, model, effort = choice
-        held = HeadHealth(None, self.data_dir).red_resources().get(self.cli_resource(cli))
-        if held is not None:
-            print(
-                f"ummanu po: turn {session.session_id}/{seq} refused by {session.cli} ({failure.summary}); "
-                f"{cli} is {held.status} until {until_text(held.until)}, so the turn fails",
-                file=sys.stderr,
-            )
-            return None
-        if cli == "codex":
-            # Before the switch commits: a codex launch with no login would fail the turn on codex.
-            try:
-                self.codex_home()
-            except CodexHomeLoginMissing as exc:
-                print(
-                    f"ummanu po: turn {session.session_id}/{seq} refused by {session.cli} ({failure.summary}); "
-                    f"codex cannot run it ({exc}), so the turn fails",
-                    file=sys.stderr,
-                )
-                return None
+        cli, model, effort, joined = target
         with self.admission.locked(), self._lock:
             if self.store.turn(session.session_id, seq).state != RUNNING:
                 return None
             if self._pending_outcome(session.session_id, seq) is not None:
                 return None
-            try:
-                prompt = files.prompt.read_text(encoding="utf-8")
-            except OSError:
-                return None
+            if prompt is None:
+                try:
+                    prompt = files.prompt.read_text(encoding="utf-8")
+                except OSError:
+                    return None
             moved = self.store.switch_cli(
                 session.session_id,
                 cli=cli,
@@ -1182,32 +1264,81 @@ class PoRunner:
                 effort=effort,
                 cli_session_id=str(uuid.uuid4()) if cli == "claude" else None,
             )
-            files.prompt.write_text(self._fallback_prompt(session, moved, seq, failure, prompt), encoding="utf-8")
+            files.prompt.write_text(
+                self._fallback_prompt(session, account, moved, joined, seq, failure, prompt), encoding="utf-8"
+            )
             try:
                 offset = files.stdout.stat().st_size
             except OSError:
                 offset = 0
-            process = self._launch(moved, seq, self.argv(moved, files, established=False), files)
+            process = self._launch(moved, seq, self.argv(moved, files, joined, established=False), files)
             live = self._live.get((session.session_id, seq))
             if live is not None:
                 live.process = process
         print(
-            f"ummanu po: turn {session.session_id}/{seq} refused by {session.cli} ({failure.summary}); "
-            f"the session continues on {cli}/{model}",
+            f"ummanu po: {refused}; the session continues on {cli}/{model} on {joined.resource}",
             file=sys.stderr,
         )
-        if self.on_fallback is not None:
+        held = HeadHealth(None, self.data_dir).red_resources().get(account.resource)
+        self._moved(TurnMove(
+            session, moved, seq, account.resource, joined.resource,
+            f"refused it ({failure.kind}): {failure.summary}", failure,
+            held.until if held is not None else 0.0, fresh=True,
+        ))
+        return moved, joined, process, offset, prompt
+
+    def _other_cli(
+        self, choice: tuple[str, str, str], tried: set[str], refused: str
+    ) -> tuple[str, str, str, PoAccount] | None:
+        """fallback_choice's CLI, model and effort on its first ready account, or None with a journal line."""
+        cli, model, effort = choice
+        ready = self._ready_account(cli, tried)
+        if ready is None:
+            red = HeadHealth(None, self.data_dir).red_resources()
+            states = ", ".join(
+                f"{account.resource} {red[account.resource].status} until {until_text(red[account.resource].until)}"
+                if account.resource in red else f"{account.resource} already tried"
+                for account in self.accounts(cli)
+            )
+            print(f"ummanu po: {refused}; no {cli} account is ready ({states}), so the turn fails", file=sys.stderr)
+            return None
+        if cli == "codex":
+            # Before the switch commits: a codex launch with no login would fail the turn on codex.
             try:
-                self.on_fallback(session, moved, seq, failure)
-            except Exception as exc:  # noqa: BLE001 - a listener never fails the replacement turn
-                print(f"ummanu po: after moving turn {session.session_id}/{seq}: {type(exc).__name__}: {exc}",
-                      file=sys.stderr)
-        return moved, process, offset
+                self.codex_home()
+            except CodexHomeLoginMissing as exc:
+                print(f"ummanu po: {refused}; codex cannot run it ({exc}), so the turn fails", file=sys.stderr)
+                return None
+        return cli, model, effort, ready
+
+    def _no_account(self, session: Session, seq: int, clis: tuple[str, ...]) -> None:
+        """Tell on_no_account when every account of `clis` is held red."""
+        if self.on_no_account is None:
+            return
+        red = HeadHealth(None, self.data_dir).red_resources()
+        resources = list(dict.fromkeys(account.resource for cli in clis for account in self.accounts(cli)))
+        if any(resource not in red for resource in resources):
+            return
+        try:
+            self.on_no_account(session, seq, {resource: red[resource] for resource in resources})
+        except Exception as exc:  # noqa: BLE001 - a listener never unsettles a turn
+            print(f"ummanu po: after turn {session.session_id}/{seq} found no account: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
+
+    def _moved(self, move: TurnMove) -> None:
+        if self.on_move is None:
+            return
+        try:
+            self.on_move(move)
+        except Exception as exc:  # noqa: BLE001 - a listener never fails the turn it is told about
+            print(f"ummanu po: after moving turn {move.picked.session_id}/{move.seq}: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
 
     def _fallback_prompt(
-        self, previous: Session, moved: Session, seq: int, failure: ProviderError, prompt: str
+        self, previous: Session, left: PoAccount, moved: Session, joined: PoAccount, seq: int,
+        failure: ProviderError, prompt: str,
     ) -> str:
-        """The rerun turn's prompt: why the CLI changed, the session's recent feed, then the input."""
+        """The rerun turn's prompt: why the CLI or account changed, the session's recent feed, then the input."""
         try:
             feed = [entry for entry in self.store.feed(previous.session_id) if entry.turn_seq < seq]
         except Exception:  # noqa: BLE001 - the rerun goes ahead without its history
@@ -1222,10 +1353,10 @@ class PoRunner:
             lines.append(line)
         history = "\n\n".join(reversed(lines)) or "(no earlier messages)"
         return (
-            f"[ummanu] This PO session ran on {previous.cli}/{previous.model} until its provider refused "
-            f"this turn ({failure.summary}). It continues here on {moved.cli}/{moved.model} in a new "
-            "conversation. The session's recent messages, oldest first, are below; answer the last "
-            "input as the same PO would.\n\n"
+            f"[ummanu] This PO session ran on {previous.cli}/{previous.model} ({left.resource}) until its "
+            f"provider refused this turn ({failure.summary}). It continues here on {moved.cli}/{moved.model} "
+            f"({joined.resource}) in a new conversation. The session's recent messages, oldest first, are "
+            "below; answer the last input as the same PO would.\n\n"
             f"--- session history ---\n{history}\n--- end of history ---\n\n{prompt}"
         )
 
@@ -1305,9 +1436,11 @@ __all__ = [
     "RERUN_REASON",
     "RUNS_DIR_NAME",
     "STOPPED_REASON",
+    "PoAccount",
     "PoRunner",
     "RunnerError",
     "TurnFiles",
+    "TurnMove",
     "claude_final_answer",
     "claude_resolved_model",
     "codex_resolved_model",

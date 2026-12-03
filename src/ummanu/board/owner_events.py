@@ -7,7 +7,7 @@ touches it. Producers write through :func:`record`; the web reads and marks thro
 **Kinds and classes.** Every kind belongs to one class, and the class is derived from the kind here
 (:data:`KIND_CLASS`), never passed by a producer. `needs_owner` is a fact only the owner can move on:
 a current unanswered PO handover, an unresolved timed/failed PO episode, a steward's report with
-an explicit non-empty human escalation reason, or a PO session moved off a refused account. `notice` is
+an explicit non-empty human escalation reason, or a PO turn moved off a refused account or left with none. `notice` is
 a fact the owner should know: a sprint closed or stopped, a PO session moved to the other CLI family, a
 provider login only the owner can renew. `stall` is an open sprint that has not moved for longer than the
 dispatcher's threshold; it reads and marks read like a notice. :data:`READ_ONLY_KINDS` are kinds older builds wrote: their
@@ -67,8 +67,8 @@ SPRINT_STALLED = "sprint_stalled"
 KIND_CLASS: dict[str, str] = {
     CARD_HANDED_TO_OWNER: NEEDS_OWNER,
     PO_CARD_ESCALATED: NEEDS_OWNER,
-    # A PO session moved to the other CLI family because its provider refused the account (auth, plan,
-    # quota): only the owner can repair the login or the subscription.
+    # A PO turn left a refused or red account, or failed with no PO account ready: only the owner can
+    # repair the login or the subscription.
     PO_SESSION_MOVED_ACCOUNT: NEEDS_OWNER,
     STEWARD_NEEDS_HUMAN: NEEDS_OWNER,
     SPRINT_CLOSED: NOTICE,
