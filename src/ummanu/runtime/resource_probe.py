@@ -211,7 +211,12 @@ def format_probe_failure(resource_id: str, result: ProbeResult) -> str:
     return "; ".join(parts)
 
 
-_OPENROUTER_ENV_FILE = Path(env_value("UMMANU_OPENROUTER_ENV_FILE", str(Path.home() / ".hermes" / ".env")))
+def openrouter_env_file() -> Path:
+    """The env file the OpenRouter probe reads its key from, resolved per call."""
+    return Path(env_value("UMMANU_OPENROUTER_ENV_FILE", str(Path.home() / ".hermes" / ".env")))
+
+
+_OPENROUTER_ENV_FILE = openrouter_env_file()
 # Key names accepted in _OPENROUTER_ENV_FILE (hermes `OPENROUTER_API_KEY`, legacy `open_router_key`);
 # UMMANU_OPENROUTER_ENV_KEY pins a single name.
 _OPENROUTER_ENV_KEYS: tuple[str, ...] = (

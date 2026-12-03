@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import stat
 import subprocess
 import time
@@ -20,9 +21,12 @@ from ummanu.infra.github_credential import (
     project_remote_execution,
 )
 from ummanu.runtime.paths import configured_product_root, env_value, legacy_name
+from ummanu.runtime.resource_probe import openrouter_env_file
 from ummanu.runtime.role_env import RUNTIME_ENV_FILE_ENVS
 from ummanu.secret_store import (
+    MATERIALIZE_FILE,
     SecretStoreError,
+    materialize_reconciliation,
     store_divergence,
     store_health,
 )
@@ -34,8 +38,13 @@ def collect_recovery_inventory(
     inspect_live: bool,
     now: float | None = None,
     checkpoint: dict[str, Any] | None = None,
+    compare_values: bool = False,
 ) -> dict[str, Any]:
-    """Collect metadata and bounded probes without mutating any installation state."""
+    """Collect metadata and bounded probes without mutating any installation state.
+
+    `compare_values` lets the materialization rows compare stored and live values with the
+    installation key; without it they match variables by name only.
+    """
     stamp = time.time() if now is None else float(now)
     instance_dir = report.instance_path.parent
     resources, registry_error = _resource_rows(report, inspect_live=inspect_live, now=stamp)
@@ -44,20 +53,24 @@ def collect_recovery_inventory(
     consumers = _credential_consumers(instance_dir, resources, checkpoint, projects)
     paths = _path_rows(report)
     bypasses = _git_bypasses(instance_dir, projects)
-    materializations = _materialization_rows(instance_dir)
     store = store_health(instance_dir)
     if store.get("initialized"):
+        materializations, materialization_error = _materialization_rows(
+            instance_dir, compare_values=compare_values
+        )
         try:
             catalog_divergences = list(store_divergence(instance_dir))
         except SecretStoreError:
             catalog_divergences = ["secret-store catalog/envelope comparison is unavailable"]
     else:
-        catalog_divergences = []
+        materializations, materialization_error, catalog_divergences = [], None, []
     return {
         "resources": resources,
         "credential_consumers": consumers,
         "paths": paths,
         "materializations": materializations,
+        "materialization_error": materialization_error,
+        "credential_files": _credential_file_rows(resources, materializations),
         "bypasses": bypasses,
         "catalog_envelope_divergences": catalog_divergences,
         "registry_error": registry_error,
@@ -104,6 +117,9 @@ def _resource_rows(report, *, inspect_live: bool, now: float) -> tuple[list[dict
                 "profiles": used_by,
                 "consumers": adapters,
                 "probe_configured": bool(probe),
+                "probe_credential_file": str(openrouter_env_file().expanduser())
+                if _runs_openrouter_probe(probe)
+                else None,
                 "state": readiness.status,
                 "observed_state": observed_state,
                 "reason": readiness.reason,
@@ -117,6 +133,18 @@ def _resource_rows(report, *, inspect_live: bool, now: float) -> tuple[list[dict
             }
         )
     return rows, None
+
+
+def _runs_openrouter_probe(probe: str) -> bool:
+    """Whether a probe command runs the builtin OpenRouter probe, the reader of the OpenRouter env file."""
+    try:
+        words = shlex.split(probe)
+    except ValueError:
+        return False
+    return any(
+        word == "--resource=openrouter" or (word == "--resource" and words[index + 1 : index + 2] == ["openrouter"])
+        for index, word in enumerate(words)
+    )
 
 
 def _resource_readiness(
@@ -632,33 +660,19 @@ def _git_configuration_scope(origin: str, instance_dir: Path) -> str:
     return "command" if origin.startswith("command line:") else "unknown"
 
 
-def _materialization_rows(instance_dir: Path) -> list[dict[str, Any]]:
-    health = store_health(instance_dir)
+def _materialization_rows(
+    instance_dir: Path, *, compare_values: bool
+) -> tuple[list[dict[str, Any]], str | None]:
+    """One row per target file: its presence and mode, and what materialize would change in it."""
+    try:
+        targets = materialize_reconciliation(
+            instance_dir, runtime_env=_runtime_env_target(instance_dir), compare_values=compare_values
+        )
+    except SecretStoreError as exc:
+        return [], f"materialization targets are unavailable: {exc}"
     rows: list[dict[str, Any]] = []
-    for item in health.get("materialize", []):
-        target = str(item.get("target") or "")
-        raw_path = item.get("path")
-        bound = os.environ.get("UMMANU_INSTANCE")
-        try:
-            environment_is_bound = bool(bound) and Path(str(bound)).expanduser().resolve(strict=False) in {
-                instance_dir.resolve(strict=False),
-                (instance_dir / "instance.yaml").resolve(strict=False),
-            }
-        except OSError:
-            environment_is_bound = False
-        override = next(
-            (
-                os.environ[name]
-                for name in RUNTIME_ENV_FILE_ENVS
-                if environment_is_bound and os.environ.get(name)
-            ),
-            None,
-        )
-        path = (
-            Path(str(raw_path)).expanduser()
-            if raw_path
-            else (Path(override).expanduser() if override else instance_dir / "runtime.env")
-        )
+    for item in targets:
+        path = Path(item["path"])
         try:
             info = path.lstat()
             present = True
@@ -681,16 +695,76 @@ def _materialization_rows(instance_dir: Path) -> list[dict[str, Any]]:
         rows.append(
             {
                 "capability": "materialized-runtime-credential",
-                "target": target,
+                "target": item["target"],
                 "path": str(path),
-                "declared_secret_count": item.get("count", 0),
+                "declared_secret_count": item["count"],
                 "present": present,
                 "kind": kind,
                 "mode": mode,
                 "state": state,
+                "live": item["live"],
+                "live_reason": item["live_reason"],
+                "comparison": item["comparison"],
+                "variables": item["variables"],
                 "supported_next_action": "none"
                 if state == "ready"
                 else "unlock the store and run the supported recovery materialization step",
+            }
+        )
+    return rows, None
+
+
+def _runtime_env_target(instance_dir: Path) -> Path:
+    """The installation runtime.env, or the runtime-env override bound to this instance."""
+    bound = os.environ.get("UMMANU_INSTANCE")
+    try:
+        environment_is_bound = bool(bound) and Path(str(bound)).expanduser().resolve(strict=False) in {
+            instance_dir.resolve(strict=False),
+            (instance_dir / "instance.yaml").resolve(strict=False),
+        }
+    except OSError:
+        environment_is_bound = False
+    override = next(
+        (os.environ[name] for name in RUNTIME_ENV_FILE_ENVS if environment_is_bound and os.environ.get(name)),
+        None,
+    )
+    return Path(override).expanduser() if override else instance_dir / "runtime.env"
+
+
+def _credential_file_rows(
+    resources: list[dict[str, Any]], materializations: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Presence, never content, of each file a resource probe reads and of every catalog `file` target."""
+    expected: dict[Path, list[str]] = {}
+    for row in resources:
+        if row["probe_credential_file"]:
+            expected.setdefault(Path(row["probe_credential_file"]), []).append(f"probe:{row['resource']}")
+    for row in materializations:
+        if row["target"] == MATERIALIZE_FILE:
+            expected.setdefault(Path(row["path"]), []).append("secret-catalog")
+    rows: list[dict[str, Any]] = []
+    for path in sorted(expected):
+        try:
+            path.lstat()
+            state = "present"
+        except FileNotFoundError:
+            state = "missing"
+        except OSError:
+            state = "unverifiable"
+        expected_by = expected[path]
+        if state == "present":
+            action = "none"
+        elif "secret-catalog" in expected_by:
+            action = "unlock the store and run `ummanu secret materialize --target file`"
+        else:
+            action = "restore the OpenRouter key file, or catalog its key with `--materialize file`"
+        rows.append(
+            {
+                "capability": "expected-credential-file",
+                "path": str(path),
+                "expected_by": expected_by,
+                "state": state,
+                "supported_next_action": action,
             }
         )
     return rows
