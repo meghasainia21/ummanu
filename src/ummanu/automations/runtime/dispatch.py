@@ -174,7 +174,7 @@ class _RegistryCatalog:
 def _head_health(registry: Any) -> HeadHealth:
     """Use the shared resource-health TTL cache and launch_allowed vocabulary.
 
-    Standing/card heads share probes; unknown remains launchable.
+    Standing/card heads share probes.
     """
     return HeadHealth(_RegistryCatalog(registry), _installation_data_dir())
 

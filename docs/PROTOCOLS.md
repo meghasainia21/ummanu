@@ -1406,13 +1406,14 @@ or a reset time changes.
 
 ### Resource probe statuses
 
-`ummanu.head_health` owns the verdict on a head resource. A claim, a reviewer launch and a fallback
-walk launch only on `ready` or `unknown`; every other status walks the fallback chain.
+`ummanu.head_health` owns the verdict on a head resource. A claim, a reviewer, observer or background
+agent launch and a fallback walk launch only on `ready`; every other status walks the fallback chain. A
+verdict without `until` is probed again after the 300 s TTL.
 
 | Status | Meaning | Launch |
 |---|---|---|
 | `ready` | the probe succeeded | yes |
-| `unknown` | the probe answered with something nobody could classify, or has no probe command | yes |
+| `unknown` | the probe answered with something nobody could classify, or has no probe command | no |
 | `timed_out` | the provider gave the probe no answer in time (outer command killed, or the inner probe's own `status=timeout`) | no |
 | `unavailable` | the provider failed: 5xx, reconnect exhaustion, a 429 rate limit, or another provider error of a head's turn (held to its `until`) | no |
 | `unauthenticated` | the account was refused: a missing login, an expired key, a 401/403 for the account, or a 401/403 of a head's turn (held to its `until`) | no |

@@ -47,27 +47,24 @@ PROBE_TIMEOUT_MARGIN_SECONDS = 10
 MISSING_HEAD = "missing"
 # A probe that never reached the provider: the command could not be started, or the interpreter it
 # names could not load the package it was asked to run. That is a defect of this installation's
-# configuration, not a fact about the account, so it is neither `unknown` (which means "nothing is
-# known about the resource" and lets a claim through) nor one of the red statuses (which claim the
-# provider said something). It blocks the claim: a resource nobody can probe is a resource nobody
-# has gated, and the fallback chain has to be walked instead of silently trusted.
+# configuration, not a fact about the account, so it is neither `unknown` (the provider answered
+# with something nobody could classify) nor one of the red statuses (which claim the provider said
+# something). It blocks the claim and the fallback chain is walked.
 PROBE_BROKEN = "probe_broken"
 # A probe that got no answer in time: the outer command was killed, or the inner probe reported its
-# own provider call timed out. Not `unknown` (secretary-1799): on 2026-09-25 Codex answered every
-# turn with a 401 after its reconnect loop, the probe gave up first, the timeout read `unknown`,
-# `unknown` let the claim through, and every review went back into the dead provider instead of
-# down its fallback chain. A provider that cannot answer a ping in the probe's time is not one to
-# launch a head into, so this status blocks the claim and the chain is walked.
+# own provider call timed out. A provider that cannot answer a ping in the probe's time is not one
+# to launch a head into, so this status blocks the claim and the chain is walked.
 PROBE_TIMED_OUT = "timed_out"
-# The two statuses a claim may be launched on. `unknown` is deliberately here, and only for a probe
-# that answered with something nobody could classify: that is not evidence that the account is
-# dead, and holding every card on one ambiguous answer costs more than an occasional wasted attempt.
-LAUNCH_ALLOWED_STATUSES = frozenset({"ready", "unknown"})
+# Only a probe that succeeded admits a launch; every other status, `unknown` included, walks the
+# fallback chain. A non-ready verdict without `until` expires after `PROBE_TTL_SECONDS` and is
+# probed again.
+LAUNCH_ALLOWED_STATUSES = frozenset({"ready"})
 # The inner probe's own failure statuses (`ummanu.runtime.resource_probe`), as its one-line
 # report spells them. Read by name, before any wording: the inner probe already knows which it was.
 INNER_TIMEOUT_MARKER = "status=timeout"
 INNER_PROVIDER_UNAVAILABLE_MARKER = "status=provider-unavailable"
 INNER_EXHAUSTED_MARKER = "status=exhausted"
+INNER_AUTH_MARKER = "status=auth"
 # A healthy inner probe's warning line (`resource_probe.main`): kept in the ready verdict's reason.
 PROBE_WARNING_PREFIX = "warning="
 # What a failed *launch* of the probe looks like in the output the shell hands back. None of these
@@ -213,18 +210,19 @@ def run_probe(resource: str, probe: str, now: float, *, timeout: float | None = 
     ):
         detail = f": {provider.summary}" if provider is not None and provider.summary else ""
         return HeadReadiness(resource, "unavailable", f"resource provider is unavailable{detail}", now)
-    if any(
-        marker in text
-        for marker in ("login", "not authenticated", "unauthorized", "authentication", " 401", " 403")
+    if (
+        INNER_AUTH_MARKER in text
+        or (provider is not None and provider.kind == KIND_AUTH)
+        or any(
+            marker in text
+            for marker in ("login", "not authenticated", "unauthorized", "authentication", " 401", " 403")
+        )
     ):
         return HeadReadiness(resource, "unauthenticated", "resource authentication failed", now)
     # A spent subscription answers in its own words, and none of them is "rate limit": codex
     # says "You've hit your usage limit … purchase more credits or try again at <date>".
-    # Classified before the provider-unavailable markers because the two read differently to an
-    # operator — this resource is not flaky, it is out until the quota resets — and because
-    # leaving it unclassified made it `unknown`, which `launch_allowed` treats as usable. On
-    # 2026-08-06 that cost sprint:1200 two launches and a round into a dead resource before the
-    # watchdog ceiling stopped it.
+    # Read before the provider-unavailable markers: an operator waits for a quota reset but not
+    # for a flaky provider.
     if any(marker in text for marker in ("usage limit", "quota", "credits", "insufficient_quota", "billing")):
         return _exhausted(resource, raw, now)
     if any(
@@ -396,11 +394,8 @@ def resource_health_path(data_dir: Path) -> Path:
 class HeadHealth:
     """Store resource verdicts independently from the dispatcher attempt state.
 
-    A failed probe is not proof that the provider is down.  A definite authentication or provider
-    failure stops a launch, and so does a probe that could not be launched at all (``PROBE_BROKEN``,
-    a defect of this installation rather than of the account) and one that got no answer in time
-    (``PROBE_TIMED_OUT``); an answered but unclassifiable failure is recorded as ``unknown`` and
-    retries after the normal TTL.
+    Only a ``ready`` verdict admits a launch. An answered but unclassifiable failure is recorded as
+    ``unknown`` and, like every verdict without ``until``, is probed again after the normal TTL.
 
     The dispatcher also writes here without a probe (``record``): a head whose first turn ended on a
     provider error is a fresher verdict on its resource than any probe (secretary-1799), so it

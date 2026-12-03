@@ -3894,9 +3894,10 @@ ummanu dispatcher resource-health --instance <dir>
 ```
 
 - `ready` allows a launch.
-- `unauthenticated`, `unavailable`, `exhausted` forbid it. A repeat worker launch on a taken card blocks it;
-  an observer launch is deferred.
-- `unknown` (unclassifiable or timed out) does not forbid a launch.
+- Every other status forbids it (docs/PROTOCOLS.md "Resource probe statuses"). A repeat worker launch on
+  a taken card blocks it; an observer launch is deferred.
+- `unknown` (the provider answered with something unclassifiable) forbids a launch and is probed again
+  after the TTL.
 - `probe_broken` (command, interpreter or import missing) forbids a launch. Probes run with the
   dispatcher's interpreter directory first on `PATH`.
 

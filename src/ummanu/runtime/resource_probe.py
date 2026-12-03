@@ -221,6 +221,9 @@ _OPENROUTER_ENV_KEYS: tuple[str, ...] = (
 )
 
 
+OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
+
+
 def _read_openrouter_key() -> str | None:
     override = env_value("UMMANU_OPENROUTER_KEY", nonempty=True)
     if override:
@@ -275,27 +278,15 @@ def _read_http_error_body(err: urllib.error.HTTPError) -> bytes | None:
 
 
 def probe_openrouter() -> ProbeResult:
-    """One 1-token completion against OpenRouter: fails on a missing key, non-2xx, timeout or any
-    transport error; never raises."""
-    command = "POST https://openrouter.ai/api/v1/chat/completions model=google/gemini-2.5-flash max_tokens=1"
+    """One authenticated GET of the key's own record: no model is named, so no retired model can fail
+    it. Fails on a missing key, non-2xx, timeout or any transport error; never raises."""
+    command = f"GET {OPENROUTER_KEY_URL}"
     key = _read_openrouter_key()
     if not key:
         return ProbeResult(
             False, "builtin:openrouter", command=command, status="auth", exception="missing OpenRouter key"
         )
-    body = json.dumps(
-        {
-            "model": "google/gemini-2.5-flash",
-            "messages": [{"role": "user", "content": "ping"}],
-            "max_tokens": 1,
-        }
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        "https://openrouter.ai/api/v1/chat/completions",
-        data=body,
-        method="POST",
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-    )
+    req = urllib.request.Request(OPENROUTER_KEY_URL, method="GET", headers={"Authorization": f"Bearer {key}"})
     try:
         with urllib.request.urlopen(req, timeout=probe_timeout_s("openrouter")) as resp:
             status = getattr(resp, "status", None)

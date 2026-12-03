@@ -21,6 +21,7 @@ from unittest import mock
 from ummanu.dispatch.observer import ObserverRecord
 from ummanu.head_health import (
     HELD_VERDICT_REPROBE_SECONDS,
+    PROBE_TTL_SECONDS,
     QUOTA_BACKOFF_SECONDS,
     HeadHealth,
     failure_status,
@@ -279,12 +280,29 @@ class ExpiryTests(unittest.TestCase):
         self.assertEqual(choice.head, "codex-terra-high")
         self.assertFalse(choice.substituted)
 
+    def test_an_unknown_verdict_is_walked_past_until_the_probe_ttl_then_probed_again(self) -> None:
+        declined = subprocess.CompletedProcess("probe", 1, "", "the model declined")
+        with mock.patch("ummanu.head_health._proc.run_isolated", side_effect=[declined, self.pong]):
+            self.assertEqual(self.walk(NOW).head, "claude-opus-high")
+        with mock.patch("ummanu.head_health._proc.run_isolated", return_value=self.pong) as probe:
+            self.assertEqual(self.walk(NOW + PROBE_TTL_SECONDS - 1).head, "claude-opus-high")
+        probe.assert_not_called()
+        with mock.patch("ummanu.head_health._proc.run_isolated", return_value=self.pong):
+            choice = self.walk(NOW + PROBE_TTL_SECONDS + 1)
+
+        self.assertEqual(choice.head, "codex-terra-high")
+        self.assertEqual(self.health.snapshot()["openai-sub"]["status"], "ready")
+
     def test_no_named_reset_is_a_bounded_backoff(self) -> None:
         self.assertEqual(failure_until(KIND_QUOTA, 0.0, NOW), NOW + QUOTA_BACKOFF_SECONDS)
         self.assertEqual(failure_until(KIND_QUOTA, NOW + 10, NOW), NOW + 10)
         self.assertLess(failure_until(KIND_AUTH, 0.0, NOW), NOW + QUOTA_BACKOFF_SECONDS)
         self.assertEqual(failure_until(KIND_PLAN, 0.0, NOW), NOW + QUOTA_BACKOFF_SECONDS)
         self.assertEqual((failure_status(KIND_QUOTA), failure_status(KIND_AUTH)), ("exhausted", "unauthenticated"))
+
+    def test_red_resources_lists_a_held_unknown_verdict(self) -> None:
+        self.health.record("openai-sub", "unknown", "unclassified", now=NOW, until=NOW + 60)
+        self.assertEqual(list(self.health.red_resources(now=NOW)), ["openai-sub"])
 
     def test_red_resources_lists_only_unexpired_verdicts(self) -> None:
         self.health.record("openai-sub", "exhausted", "spent", now=NOW, until=NOW + 60)

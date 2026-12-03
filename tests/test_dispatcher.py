@@ -730,16 +730,34 @@ class DispatcherRuntimeTests(DispatcherRuntimeFixture, unittest.TestCase):
         self.assertNotIn("attempt_id", payload)
         self.assertNotIn("attempts", payload)
 
-    def test_unknown_probe_does_not_block_worker_launch(self) -> None:
+    def test_an_unknown_worker_resource_claims_the_card_on_the_next_head(self) -> None:
         self.start_dispatcher()
-        self.runtime.head_readiness = lambda _head: HeadReadiness(
-            "openai-sub", "unknown", "probe timed out", 1.0
+        self.chained_heads()
+        self.runtime.head_readiness = self.readiness_by_resource(
+            {"openai-sub": ("unknown", "probe returned an unclassified failure")}
         )
 
         result = self.tick()
 
-        self.assertEqual(result["step"], "claim")
+        self.assertEqual(result["head"], "claude-opus")
+        self.assertEqual(self.reader.show("ummanu-510")["state"], "in_progress")
         self.assertIn("prepare_worker", self.host.calls)
+
+    def test_an_all_unknown_worker_chain_leaves_the_card_in_ready(self) -> None:
+        self.start_dispatcher()
+        self.chained_heads()
+        unknown = ("unknown", "probe returned an unclassified failure")
+        self.runtime.head_readiness = self.readiness_by_resource({"openai-sub": unknown, "claude-sub": unknown})
+
+        result = self.tick()
+
+        self.assertEqual(result["action"], "resource-not-ready")
+        self.assertEqual(self.reader.show("ummanu-510")["state"], "ready")
+        self.assertNotIn("prepare_worker", self.host.calls)
+        self.assertEqual(
+            [entry["head"] for entry in result["failover"]["worker"]["rejected"]],
+            ["codex", "claude-opus"],
+        )
 
     def test_unavailable_reviewer_resource_does_not_launch_reviewer(self) -> None:
         record = DispatcherRecord(

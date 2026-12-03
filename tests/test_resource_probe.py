@@ -312,7 +312,7 @@ class HeadHealthReadsTheEntryTests(unittest.TestCase):
             with self.subTest(label):
                 self.assertEqual(self.verdict("claude-sub", result).status, status)
 
-    def test_an_unknown_id_is_unknown_and_launchable(self) -> None:
+    def test_an_unknown_id_is_unknown_and_not_launchable(self) -> None:
         code, err = _main("nope")
         completed = subprocess.CompletedProcess("probe", code, "", err)
         with (
@@ -321,7 +321,50 @@ class HeadHealthReadsTheEntryTests(unittest.TestCase):
         ):
             readiness = HeadHealth(_Catalog(), Path(tmp)).check("nope")
         self.assertEqual(readiness.status, "unknown")
-        self.assertTrue(readiness.launch_allowed)
+        self.assertFalse(readiness.launch_allowed)
+
+
+class OpenRouterVerdictTests(unittest.TestCase):
+    """The real `openrouter` probe against a stubbed HTTP answer, read by `head_health`."""
+
+    def verdict(self, answer: object, key: str | None = "sk-or-fake") -> head_health.HeadReadiness:
+        response = mock.MagicMock()
+        response.__enter__.return_value.status = answer
+        outcome = {"side_effect": answer} if isinstance(answer, Exception) else {"return_value": response}
+        with (
+            mock.patch.object(resource_probe, "_read_openrouter_key", return_value=key),
+            mock.patch.object(resource_probe.urllib.request, "urlopen", **outcome) as urlopen,
+        ):
+            code, err = _main("openrouter")
+        self.requests = [call.args[0] for call in urlopen.call_args_list]
+        completed = subprocess.CompletedProcess("probe", code, "", err)
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(head_health._proc, "run_isolated", return_value=completed),
+        ):
+            return HeadHealth(_Catalog(), Path(tmp)).check("openrouter")
+
+    def test_a_valid_key_is_ready_through_a_model_free_key_lookup(self) -> None:
+        self.assertEqual(self.verdict(200).status, "ready")
+        [request] = self.requests
+        self.assertEqual((request.get_method(), request.full_url), ("GET", "https://openrouter.ai/api/v1/key"))
+        self.assertIsNone(request.data)
+
+    def test_a_refused_or_missing_key_is_unauthenticated(self) -> None:
+        for code in (401, 403):
+            with self.subTest(code=code):
+                refused = urllib.error.HTTPError("u", code, "refused", {}, io.BytesIO(b'{"error":{}}'))  # type: ignore[arg-type]
+                self.assertEqual(self.verdict(refused).status, "unauthenticated")
+        self.assertEqual(self.verdict(200, key=None).status, "unauthenticated")
+        self.assertEqual(self.requests, [])
+
+    def test_a_404_or_5xx_is_never_ready(self) -> None:
+        for code in (404, 500, 503):
+            with self.subTest(code=code):
+                failed = urllib.error.HTTPError("u", code, "failed", {}, io.BytesIO(b"{}"))  # type: ignore[arg-type]
+                verdict = self.verdict(failed)
+                self.assertNotEqual(verdict.status, "ready")
+                self.assertFalse(verdict.launch_allowed)
 
 
 if __name__ == "__main__":

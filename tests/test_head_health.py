@@ -172,8 +172,8 @@ class ResolveHeadChainTests(unittest.TestCase):
         self.assertEqual([head for head, _ in choice.rejected], ["codex", "claude-opus"])
 
     def test_an_unknown_chain_entry_is_never_launched(self) -> None:
-        """`unknown` readiness is launch-allowed, and a head the registry cannot describe answers
-        exactly that. Reaching one through a chain must not pin the claim to it."""
+        """A head the registry cannot describe is rejected as `missing` before its readiness is
+        asked, and the walk continues past it."""
         choice = resolve_head_chain(
             "codex",
             _readiness({"openai-sub": "exhausted"}),
@@ -342,11 +342,27 @@ class BrokenProbeStatusTests(unittest.TestCase):
         self.assertEqual(result.status, head_health.PROBE_BROKEN)
         self.assertFalse(result.launch_allowed)
 
-    def test_an_unexplained_provider_refusal_is_still_unknown(self) -> None:
+    def test_an_unexplained_provider_refusal_is_unknown_and_not_launchable(self) -> None:
         result = self.check(subprocess.CompletedProcess("probe", 1, "", "the model declined\n"))
 
         self.assertEqual(result.status, "unknown")
-        self.assertTrue(result.launch_allowed)
+        self.assertFalse(result.launch_allowed)
+
+    def test_an_expired_login_is_unauthenticated(self) -> None:
+        for text in (
+            "Login expired · Please run /login",
+            "OAuth token has expired. Please obtain a new token or refresh your existing token.",
+        ):
+            with (
+                self.subTest(text=text),
+                mock.patch(
+                    "ummanu.head_health._proc.run_isolated",
+                    return_value=subprocess.CompletedProcess("probe", 1, text, ""),
+                ),
+            ):
+                result = head_health.run_probe("claude-sub", "probe", 1.0)
+
+            self.assertEqual(result.status, "unauthenticated")
 
     def test_a_classified_provider_failure_is_never_read_as_a_broken_probe(self) -> None:
         """The three statuses the classifier already names keep their meaning even when the body
@@ -542,10 +558,11 @@ class ProbeTimeoutAndProviderTests(unittest.TestCase):
         self.assertFalse(readiness.launch_allowed)
         self.assertIn("timed out after 85s", readiness.reason)
 
-    def test_an_answered_unclassifiable_probe_is_still_unknown_and_launchable(self) -> None:
+    def test_an_answered_unclassifiable_probe_is_unknown_and_the_chain_is_walked(self) -> None:
         choice = self._walk(lambda timeout: subprocess.CompletedProcess("probe", 1, "", "the model declined"))
-        self.assertEqual(choice.head, "codex-reviewer")
-        self.assertEqual(choice.readiness.status, "unknown")
+        self.assertEqual(choice.head, "claude-opus")
+        [(head, readiness)] = choice.rejected
+        self.assertEqual((head, readiness.status), ("codex-reviewer", "unknown"))
 
     def test_a_logged_out_account_is_still_unauthenticated(self) -> None:
         from ummanu.runtime import resource_probe
